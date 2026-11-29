@@ -3,6 +3,22 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(author, version, about, long_about = None, before_help = " ")]
 pub struct Cli {
+    /// Emit a Protocol v1 JSON result.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Disable prompts for GUI and automation callers.
+    #[arg(long, global = true)]
+    pub non_interactive: bool,
+
+    /// Disable ANSI decoration.
+    #[arg(long, global = true)]
+    pub no_color: bool,
+
+    /// Correlation identifier supplied by the caller.
+    #[arg(long, global = true)]
+    pub request_id: Option<String>,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 
@@ -12,6 +28,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Describe the Protocol v1 command surface.
+    Capabilities,
+
     /// Diagnose shortcut and shell integration issues
     Doctor {
         #[command(subcommand)]

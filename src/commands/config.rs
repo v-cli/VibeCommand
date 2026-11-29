@@ -18,17 +18,7 @@ fn provider_labels() -> Vec<String> {
         .collect()
 }
 
-const SUPPORTED_LANGUAGE_LABELS: [(&str, &str); 9] = [
-    ("en", "English"),
-    ("de", "Deutsch"),
-    ("es", "Español"),
-    ("fr", "Français"),
-    ("ja", "日本語"),
-    ("ko", "한국어"),
-    ("ru", "Русский"),
-    ("zh-CN", "简体中文"),
-    ("zh-TW", "繁體中文"),
-];
+use vibe_core::i18n::I18n;
 
 pub fn execute_lang(
     config: &mut LoadedConfig,
@@ -45,7 +35,7 @@ pub fn execute_lang(
             "list",
             Tone::Info,
         );
-        for (index, (code, name)) in SUPPORTED_LANGUAGE_LABELS.iter().enumerate() {
+        for (index, (code, name)) in I18n::supported_language_labels().iter().enumerate() {
             ui.note(
                 &format!("  {}. {} ({})", index + 1, name, code),
                 Tone::Muted,

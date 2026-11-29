@@ -11,18 +11,11 @@ pub fn run_onboarding(config: &mut LoadedConfig) -> Result<()> {
     ui.note(&i18n::t("onboarding_intro", "en"), Tone::Muted);
     println!();
 
-    let language_options = vibe_core::i18n::I18n::supported_languages();
-    let langs = vec![
-        "English (en)",
-        "Deutsch (de)",
-        "Español (es)",
-        "Français (fr)",
-        "日本語 (ja)",
-        "한국어 (ko)",
-        "Русский (ru)",
-        "简体中文 (zh-CN)",
-        "繁體中文 (zh-TW)",
-    ];
+    let language_options = vibe_core::i18n::I18n::supported_language_labels();
+    let langs: Vec<String> = language_options
+        .iter()
+        .map(|(code, name)| format!("{name} ({code})"))
+        .collect();
     let lang_selection = Select::new()
         .with_prompt(i18n::t("choose_language", "en"))
         .items(&langs)
@@ -31,7 +24,7 @@ pub fn run_onboarding(config: &mut LoadedConfig) -> Result<()> {
 
     let language = language_options
         .get(lang_selection)
-        .copied()
+        .map(|(code, _)| *code)
         .unwrap_or("en")
         .to_string();
     config.set_language(&language);

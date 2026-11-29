@@ -1,5 +1,5 @@
 use anyhow::Result;
-use console::{measure_text_width, Style};
+use console::measure_text_width;
 use dialoguer::Select;
 use std::process::Command;
 use vibe_core::ui::theme;
@@ -110,16 +110,7 @@ fn active_model_label(config: &LoadedConfig) -> String {
 }
 
 fn paint(ui: &CliUi, text: &str, color: u8, bold: bool) -> String {
-    if !ui.color_enabled {
-        return text.to_string();
-    }
-
-    let style = if bold {
-        Style::new().color256(color).bold()
-    } else {
-        Style::new().color256(color)
-    };
-    style.apply_to(text).to_string()
+    theme::paint(text, color, bold, ui.color_enabled)
 }
 
 fn render_prompt_line(ui: &CliUi, prompt: &str, config: &LoadedConfig) {

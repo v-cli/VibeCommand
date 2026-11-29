@@ -4,17 +4,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use console::{measure_text_width, strip_ansi_codes, Style};
+use console::{measure_text_width, strip_ansi_codes};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
-    read, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseEvent, MouseEventKind,
+    read, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, size as terminal_size, Clear, ClearType,
     EnterAlternateScreen, LeaveAlternateScreen,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use vibe_core::ui::theme;
 
 use crate::ai::AiProvider;
@@ -35,6 +36,7 @@ const PANEL_PADDING_X: usize = 2;
 const PANEL_BORDER_WIDTH: usize = 1;
 const SIDEBAR_BREAKPOINT_WIDTH: usize = 120;
 const SIDEBAR_OUTER_WIDTH: usize = 63;
+const COLUMN_GAP: usize = 2;
 const SPLIT_BORDER: &str = "┃";
 const MOUSE_SCROLL_LINES: usize = 3;
 
@@ -43,6 +45,9 @@ pub async fn run(
     provider: &dyn AiProvider,
     config: &LoadedConfig,
 ) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        anyhow::bail!("vc agent requires an interactive terminal (stdin and stdout must be TTYs)");
+    }
     let mut app = AgentApp::new(config, initial_task);
     let _screen = ScreenGuard::enter();
     app.render();
@@ -130,7 +135,7 @@ fn handle_slash_command(app: &mut AgentApp, input: &str, config: &LoadedConfig) 
             app.push_activity(
                 app.active_session().id,
                 ActivityTone::Muted,
-                text_for(&app.language, "exit the agent TUI。", "Exiting agent TUI."),
+                "Exiting agent TUI.".to_string(),
             );
         }
         "/help" => app.push_system_message(help_text(&app.language)),
@@ -230,10 +235,6 @@ fn handle_slash_command(app: &mut AgentApp, input: &str, config: &LoadedConfig) 
 }
 
 fn read_input(app: &mut AgentApp) -> Result<String> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return read_input_line(app);
-    }
-
     app.input_buffer.clear();
     let mut frame = app.render();
     draw_input_prompt(&app.theme, &frame, &app.input_buffer)?;
@@ -255,7 +256,13 @@ fn read_input(app: &mut AgentApp) -> Result<String> {
                 draw_input_prompt(&app.theme, &frame, &app.input_buffer)?;
             }
             Event::Paste(text) => {
-                app.input_buffer.push_str(&text);
+                app.input_buffer.push_str(
+                    &text
+                        .replace(['\r', '\n', '\t'], " ")
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .collect::<String>(),
+                );
                 frame = app.render();
                 draw_input_prompt(&app.theme, &frame, &app.input_buffer)?;
             }
@@ -268,18 +275,6 @@ fn read_input(app: &mut AgentApp) -> Result<String> {
     }
 }
 
-fn read_input_line(app: &mut AgentApp) -> Result<String> {
-    app.input_buffer.clear();
-    let frame = app.render();
-    draw_input_prompt(&app.theme, &frame, &app.input_buffer)?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    print!("\x1b[?25l");
-    io::stdout().flush()?;
-    Ok(input)
-}
-
 fn handle_input_key_event(app: &mut AgentApp, event: KeyEvent) -> Result<Option<String>> {
     match event.code {
         KeyCode::Enter => {
@@ -289,7 +284,9 @@ fn handle_input_key_event(app: &mut AgentApp, event: KeyEvent) -> Result<Option<
             Ok(Some(input))
         }
         KeyCode::Backspace => {
-            app.input_buffer.pop();
+            if let Some((index, _)) = app.input_buffer.grapheme_indices(true).next_back() {
+                app.input_buffer.truncate(index);
+            }
             Ok(None)
         }
         KeyCode::Tab => {
@@ -344,7 +341,8 @@ fn split_agent_response(raw: &str) -> (String, Option<String>) {
     }
     let mut lines = trimmed.lines().collect::<Vec<_>>();
     if let Some(last) = lines.last().map(|line| line.trim()) {
-        for marker in ["Command:", "command:", "COMMAND:", "Command：", "Command:"] {
+        // Accept a full-width colon in model responses as well.
+        for marker in ["Command:", "command:", "COMMAND:", "Command\u{FF1A}"] {
             if let Some(rest) = last.strip_prefix(marker) {
                 let command = rest.trim().trim_matches('`').to_string();
                 lines.pop();
@@ -365,7 +363,7 @@ fn help_text(language: &str) -> String {
             "/chat up|down|top|bottom [n]  scroll the chat pane",
             "/log up|down|top|bottom [n]   scroll the log pane",
             "/clear        clear the active session messages",
-            "/save         save the active session to .vc/agent-sessions/",
+            "/save         save the active session to .v-cli/vc/agent-sessions/",
             "/export <path> export the active session to a file",
             "/quit       exit the agent TUI",
         ]
@@ -378,7 +376,7 @@ fn help_text(language: &str) -> String {
             "/chat up|down|top|bottom [n]  scroll the chat pane",
             "/log up|down|top|bottom [n]   scroll the log pane",
             "/clear        clear the active session messages",
-            "/save         save the active session to .vc/agent-sessions/",
+            "/save         save the active session to .v-cli/vc/agent-sessions/",
             "/export <path> export the active session to a file",
             "/quit         exit the agent TUI",
         ]
@@ -427,7 +425,8 @@ impl ScreenGuard {
             Clear(ClearType::All),
             MoveTo(0, 0),
             Hide,
-            EnableMouseCapture
+            EnableMouseCapture,
+            EnableBracketedPaste
         );
         let _ = io::stdout().flush();
         Self
@@ -439,6 +438,7 @@ impl Drop for ScreenGuard {
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
+            DisableBracketedPaste,
             Show,
             Clear(ClearType::All),
             MoveTo(0, 0),
@@ -463,20 +463,21 @@ impl AgentTheme {
     }
 
     fn paint(&self, text: &str, color: u8, bold: bool) -> String {
-        if !self.color_enabled {
-            return text.to_string();
-        }
-        let style = if bold {
-            Style::new().color256(color).bold()
-        } else {
-            Style::new().color256(color)
-        };
-        style.apply_to(text).to_string()
+        theme::paint(text, color, bold, self.color_enabled)
     }
 
     fn pad(&self, text: &str, width: usize) -> String {
-        let padding = width.saturating_sub(display_width(text));
-        format!("{text}{}", " ".repeat(padding))
+        // Limit every rendered cell before padding: a long title, model name or
+        // paste must never wrap a panel border onto the next terminal row.
+        let clipped = if display_width(text) > width {
+            clip_styled(text, width)
+        } else {
+            text.to_string()
+        };
+        format!(
+            "{clipped}{}",
+            " ".repeat(width.saturating_sub(display_width(&clipped)))
+        )
     }
 
     fn wrap(&self, text: &str, width: usize) -> Vec<String> {
@@ -485,18 +486,19 @@ impl AgentTheme {
         }
         let mut lines = Vec::new();
         for raw in text.lines() {
+            let safe = terminal_text(raw);
+            let raw = safe.as_str();
             if raw.trim().is_empty() {
                 lines.push(String::new());
                 continue;
             }
             let mut current = String::new();
-            for ch in raw.chars() {
-                let candidate = format!("{current}{ch}");
+            for grapheme in raw.graphemes(true) {
+                let candidate = format!("{current}{grapheme}");
                 if measure_text_width(&candidate) > width && !current.is_empty() {
-                    lines.push(current.trim_end().to_string());
-                    current.clear();
+                    lines.push(std::mem::take(&mut current));
                 }
-                current.push(ch);
+                current.push_str(grapheme);
             }
             if !current.is_empty() {
                 lines.push(current.trim_end().to_string());
@@ -803,11 +805,7 @@ impl AgentApp {
         self.push_activity(
             id,
             ActivityTone::Success,
-            if self.language.starts_with("zh") {
-                format!("Created and switched to session [{id}]。")
-            } else {
-                format!("Created and switched to session [{id}].")
-            },
+            format!("Created and switched to session [{id}]."),
         );
     }
 
@@ -817,18 +815,10 @@ impl AgentApp {
             self.push_activity(
                 id,
                 ActivityTone::Muted,
-                if self.language.starts_with("zh") {
-                    format!("Switched to session [{id}]。")
-                } else {
-                    format!("Switched to session [{id}].")
-                },
+                format!("Switched to session [{id}]."),
             );
         } else {
-            let message = if self.language.starts_with("zh") {
-                format!("Session not found [{id}]。")
-            } else {
-                format!("Session [{id}] was not found.")
-            };
+            let message = format!("Session [{id}] was not found.");
             self.push_system_message(message);
         }
     }
@@ -1124,22 +1114,35 @@ impl AgentApp {
     }
 
     fn render(&self) -> RenderFrame {
-        let layout = self.compute_layout();
+        let (cols, rows) = terminal_size().unwrap_or((80, 24));
+        let (buffer, frame) = self.render_at_size(rows as usize, cols as usize);
+        print!("{buffer}");
+        let _ = io::stdout().flush();
+        frame
+    }
+
+    /// Compose a complete frame independently of the terminal for geometry tests.
+    fn render_at_size(&self, rows: usize, cols: usize) -> (String, RenderFrame) {
+        if rows < 16 || cols < 32 {
+            return self.render_compact(rows.max(1), cols.max(1));
+        }
+        let layout = compute_layout_for_size(rows, cols);
         let mut buffer = String::with_capacity(8192);
 
-        buffer.push_str("\x1b[H");
+        // Synchronized output is ignored safely by terminals without CSI 2026.
+        buffer.push_str("\x1b[?2026h\x1b[?25l\x1b[H");
 
         buffer.push_str(&self.render_screen_line(
             &self.render_topbar(layout.content_width),
             layout.content_width,
         ));
-        buffer.push('\n');
+        buffer.push_str("\r\n");
 
         buffer.push_str(&self.render_screen_line(
             &self.render_tabs(layout.content_width),
             layout.content_width,
         ));
-        buffer.push('\n');
+        buffer.push_str("\r\n");
 
         buffer.push_str(&self.render_screen_line(
             &self.theme.paint(
@@ -1149,7 +1152,7 @@ impl AgentApp {
             ),
             layout.content_width,
         ));
-        buffer.push('\n');
+        buffer.push_str("\r\n");
 
         let left_lines = self.render_chat_column(&layout);
         let right_lines = layout.show_sidebar.then(|| self.render_sidebar(&layout));
@@ -1158,10 +1161,11 @@ impl AgentApp {
             let mut row = self.render_panel_line(&left, layout.left_width);
             if let Some(lines) = &right_lines {
                 let right = lines.get(index).cloned().unwrap_or_default();
+                row.push_str(&" ".repeat(COLUMN_GAP));
                 row.push_str(&self.render_panel_line(&right, layout.sidebar_width));
             }
             buffer.push_str(&self.render_screen_line(&row, layout.content_width));
-            buffer.push('\n');
+            buffer.push_str("\r\n");
         }
 
         buffer.push_str(&self.render_screen_line(
@@ -1172,17 +1176,15 @@ impl AgentApp {
             ),
             layout.content_width,
         ));
-        buffer.push('\n');
+        buffer.push_str("\r\n");
 
         buffer.push_str(
             &self.render_screen_line(&self.render_statusbar(&layout), layout.content_width),
         );
-        buffer.push('\n');
+        // Do not print a newline after the bottom row (which can scroll).
+        buffer.push_str("\x1b[?2026l");
 
-        print!("{}", buffer);
-        let _ = io::stdout().flush();
-
-        RenderFrame {
+        let frame = RenderFrame {
             prompt_row: layout.prompt_row,
             prompt_col: layout.prompt_col,
             prompt_width: layout.left_width,
@@ -1198,7 +1200,38 @@ impl AgentApp {
                 left: layout.right_col_start,
                 right: layout.right_col_start + layout.sidebar_outer_width - 1,
             }),
+        };
+        (buffer, frame)
+    }
+
+    fn render_compact(&self, rows: usize, cols: usize) -> (String, RenderFrame) {
+        let content_width = cols.saturating_sub(1);
+        let mut buffer = String::from("\x1b[?2026h\x1b[?25l\x1b[H");
+        for row in 1..=rows {
+            let line = match row {
+                1 => one_line("vc agent · terminal too small", content_width),
+                2 => one_line("Resize to at least 32x16", content_width),
+                _ => String::new(),
+            };
+            buffer.push_str(&format!("{}\x1b[K", self.theme.pad(&line, content_width)));
+            if row < rows {
+                buffer.push_str("\r\n");
+            }
         }
+        buffer.push_str("\x1b[?2026l");
+        let frame = RenderFrame {
+            prompt_row: rows,
+            prompt_col: 1,
+            prompt_width: content_width,
+            chat_area: Rect {
+                top: 0,
+                bottom: 0,
+                left: 0,
+                right: 0,
+            },
+            log_area: None,
+        };
+        (buffer, frame)
     }
 
     fn render_topbar(&self, width: usize) -> String {
@@ -1207,13 +1240,19 @@ impl AgentApp {
             "{}  {}  {}",
             self.theme.paint("#", theme::colors::AI, true),
             self.theme.paint("vc agent", theme::colors::SUCCESS, true),
-            self.theme
-                .paint(&self.project_name, theme::colors::MUTED, false)
+            self.theme.paint(
+                &terminal_text(&self.project_name),
+                theme::colors::MUTED,
+                false
+            )
         );
         let right = format!(
             "{}  {}",
-            self.theme
-                .paint(&self.model_label, theme::colors::INFO, false),
+            self.theme.paint(
+                &terminal_text(&self.model_label),
+                theme::colors::INFO,
+                false
+            ),
             self.theme.paint(
                 &session.status.label(&self.language),
                 session.status.color(),
@@ -1603,9 +1642,9 @@ impl AgentApp {
                 &format!(
                     "{} {}",
                     text_for(&self.language, "Path:", "Path:"),
-                    self.current_path.display()
+                    terminal_text(&self.current_path.display().to_string())
                 ),
-                &format!("AI {}", self.profile_label),
+                &format!("AI {}", terminal_text(&self.profile_label)),
                 layout.left_width,
             ),
             theme::colors::MUTED,
@@ -1627,8 +1666,9 @@ impl AgentApp {
                 true,
             );
             return format!(
-                "{}{}",
+                "{}{}{}",
                 self.render_panel_line(&left, layout.left_width),
+                " ".repeat(COLUMN_GAP),
                 self.render_panel_line(&right, layout.sidebar_width)
             );
         }
@@ -1769,18 +1809,22 @@ fn autocomplete_slash_command(input: &str) -> Option<String> {
 }
 
 fn draw_input_prompt(theme: &AgentTheme, frame: &RenderFrame, input: &str) -> Result<()> {
+    if frame.prompt_width < 4 {
+        return Ok(());
+    }
     let prompt = "▶ ";
-    let visible = visible_input_tail(input, frame.prompt_width.saturating_sub(2));
+    let visible = visible_input_tail(&terminal_text(input), frame.prompt_width.saturating_sub(3));
     let cursor_col = frame.prompt_col + 2 + display_width(&visible);
+    let content = format!(
+        "{}{}",
+        theme.paint(prompt, theme::colors::SUCCESS, true),
+        visible
+    );
     print!(
-        "\x1b[{};{}H{}\x1b[K\x1b[{};{}H\x1b[?25h",
+        "\x1b[{};{}H{}\x1b[{};{}H\x1b[?25h",
         frame.prompt_row,
         frame.prompt_col,
-        format!(
-            "{}{}",
-            theme.paint(prompt, theme::colors::SUCCESS, true),
-            visible
-        ),
+        theme.pad(&content, frame.prompt_width),
         frame.prompt_row,
         cursor_col
     );
@@ -1797,8 +1841,8 @@ fn visible_input_tail(input: &str, max_width: usize) -> String {
     }
 
     let mut tail = String::new();
-    for ch in input.chars().rev() {
-        let candidate = format!("{ch}{tail}");
+    for grapheme in input.graphemes(true).rev() {
+        let candidate = format!("{grapheme}{tail}");
         if measure_text_width(&candidate) + 1 > max_width {
             break;
         }
@@ -1809,17 +1853,21 @@ fn visible_input_tail(input: &str, max_width: usize) -> String {
 
 fn compute_layout_for_size(rows: usize, cols: usize) -> LayoutMetrics {
     let width = cols.max(1);
-    let height = rows.max(HEADER_HEIGHT + FOOTER_HEIGHT + 1);
+    let height = rows.max(1);
     let body_height = height.saturating_sub(HEADER_HEIGHT + FOOTER_HEIGHT).max(1);
-    let content_width = width.saturating_sub(SCREEN_PADDING_X * 2).max(1);
+    // Leave the last column empty: printing in the bottom-right cell triggers
+    // automatic wrap/scroll in many terminals, even on the alternate screen.
+    let content_width = width.saturating_sub(SCREEN_PADDING_X * 2 + 1).max(1);
     let min_left_outer_width = MIN_LEFT_WIDTH + PANEL_BORDER_WIDTH * 2 + PANEL_PADDING_X * 2;
     let show_sidebar = width > SIDEBAR_BREAKPOINT_WIDTH
-        && content_width > SIDEBAR_OUTER_WIDTH + min_left_outer_width;
+        && content_width > SIDEBAR_OUTER_WIDTH + COLUMN_GAP + min_left_outer_width;
     let sidebar_outer_width = if show_sidebar { SIDEBAR_OUTER_WIDTH } else { 0 };
     let sidebar_width = SIDEBAR_OUTER_WIDTH
         .saturating_sub(PANEL_BORDER_WIDTH * 2 + PANEL_PADDING_X * 2)
         .max(1);
-    let left_outer_width = content_width.saturating_sub(sidebar_outer_width).max(1);
+    let left_outer_width = content_width
+        .saturating_sub(sidebar_outer_width + if show_sidebar { COLUMN_GAP } else { 0 })
+        .max(1);
     let left_width = left_outer_width
         .saturating_sub(PANEL_BORDER_WIDTH * 2 + PANEL_PADDING_X * 2)
         .max(1);
@@ -1847,7 +1895,7 @@ fn compute_layout_for_size(rows: usize, cols: usize) -> LayoutMetrics {
     let prompt_col = SCREEN_PADDING_X + PANEL_BORDER_WIDTH + PANEL_PADDING_X + 1;
     let body_row_start = HEADER_HEIGHT + 1;
     let left_col_start = SCREEN_PADDING_X + 1;
-    let right_col_start = left_col_start + left_outer_width;
+    let right_col_start = left_col_start + left_outer_width + COLUMN_GAP;
 
     LayoutMetrics {
         content_width,
@@ -1885,34 +1933,90 @@ fn summarize_title(task: &str) -> String {
     }
 }
 
+fn terminal_text(text: &str) -> String {
+    strip_ansi_codes(text)
+        .chars()
+        .map(|ch| if ch == '\t' { ' ' } else { ch })
+        .filter(|ch| !ch.is_control() && *ch != '\u{7f}')
+        .collect()
+}
+
 fn one_line(text: &str, max_width: usize) -> String {
-    let single = text.lines().next().unwrap_or_default().trim();
+    let safe = terminal_text(text.lines().next().unwrap_or_default());
+    let single = safe.trim();
     if measure_text_width(single) <= max_width {
         return single.to_string();
     }
     let mut out = String::new();
-    for ch in single.chars() {
-        let candidate = format!("{out}{ch}");
+    if max_width == 0 {
+        return String::new();
+    }
+    for grapheme in single.graphemes(true) {
+        let candidate = format!("{out}{grapheme}");
         if measure_text_width(&candidate) + 1 > max_width {
             break;
         }
-        out.push(ch);
+        out.push_str(grapheme);
     }
     out.push('…');
     out
 }
 
+/// Clip styled fragments at grapheme boundaries. Only SGR produced by our
+/// theme is retained; arbitrary terminal control codes are never replayed.
+fn clip_styled(text: &str, width: usize) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    let mut used = 0;
+    let mut styled = false;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("\x1b[") {
+            if let Some(end) = after.find('m') {
+                if after[..end]
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || ch == ';')
+                {
+                    result.push_str(&rest[..end + 3]);
+                    styled = true;
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+            // Invalid escape: do not emit it or the remainder.
+            break;
+        }
+        let next = rest.find("\x1b[").unwrap_or(rest.len());
+        let (plain, tail) = rest.split_at(next);
+        for grapheme in plain.graphemes(true) {
+            let char_width = measure_text_width(grapheme);
+            if used + char_width > width {
+                if styled {
+                    result.push_str("\x1b[0m");
+                }
+                return result;
+            }
+            result.push_str(grapheme);
+            used += char_width;
+        }
+        rest = tail;
+    }
+    result
+}
+
 fn join_lr(_theme: &AgentTheme, left: &str, right: &str, width: usize) -> String {
     let left_width = display_width(left);
     let right_width = display_width(right);
-    if left_width + right_width + 1 >= width {
-        let right_plain = strip_ansi_codes(right);
-        let left_space = width.saturating_sub(display_width(&right_plain) + 1);
-        return format!(
-            "{} {}",
-            one_line(&strip_ansi_codes(left), left_space),
-            right_plain
-        );
+    if left_width + right_width >= width {
+        // Retain semantic colors when a narrow screen forces truncation.
+        let right = if right_width > width {
+            clip_styled(right, width)
+        } else {
+            right.to_string()
+        };
+        let gap = usize::from(width > display_width(&right));
+        let left_space = width.saturating_sub(display_width(&right) + gap);
+        let clipped_left = clip_styled(left, left_space);
+        return format!("{clipped_left}{}{right}", " ".repeat(gap));
     }
     format!(
         "{left}{}{right}",
@@ -2011,7 +2115,7 @@ mod tests {
     #[test]
     fn compute_layout_uses_real_terminal_rows_and_cols() {
         let layout = compute_layout_for_size(32, 120);
-        assert_eq!(layout.content_width, 116);
+        assert_eq!(layout.content_width, 115);
         assert_eq!(layout.body_height, 27);
     }
 
@@ -2043,6 +2147,56 @@ mod tests {
         let layout = compute_layout_for_size(32, 140);
         assert!(layout.show_sidebar);
         assert_eq!(layout.sidebar_outer_width, SIDEBAR_OUTER_WIDTH);
+    }
+
+    #[test]
+    fn frames_fit_terminal_without_wrapping_or_scrolling() {
+        let mut app = test_app();
+        app.project_name = "Very long project👩‍💻".repeat(30);
+        app.model_label = "model/path-very-long".repeat(12);
+        app.sessions[0].title = "Hello👩‍💻".repeat(60);
+        app.sessions[0].messages.push(ChatMessage {
+            role: MessageRole::Agent,
+            body: "Text👩‍💻 with \x1b[31m escape".repeat(30),
+            command: None,
+        });
+        for color in [false, true] {
+            app.theme.color_enabled = color;
+            for (rows, cols) in [(1, 1), (8, 24), (16, 32), (24, 80), (32, 120), (32, 140)] {
+                let (output, frame) = app.render_at_size(rows, cols);
+                let plain = strip_ansi_codes(&output);
+                let lines: Vec<_> = plain.split('\n').collect();
+                assert_eq!(lines.len(), rows, "{rows}x{cols}");
+                assert!(
+                    lines.iter().take(rows - 1).all(|line| line.ends_with('\r')),
+                    "raw-mode newlines must return to column 1"
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .all(|line| measure_text_width(line.trim_end_matches('\r')) < cols),
+                    "{rows}x{cols} color={color}"
+                );
+                assert!(frame.prompt_row <= rows);
+                assert!(frame.prompt_col <= cols);
+                assert!(!plain.contains("\x1b"));
+            }
+        }
+    }
+
+    #[test]
+    fn styled_clipping_keeps_graphemes_and_color_reset() {
+        let clipped = clip_styled("\x1b[38;5;78m👩‍💻abc\x1b[0m", 3);
+        assert_eq!(strip_ansi_codes(&clipped), "👩‍💻a");
+        assert!(clipped.ends_with("\x1b[0m"));
+        assert_eq!(clip_styled("👩‍💻abc", 0), "");
+    }
+
+    #[test]
+    fn grapheme_input_and_truncation_do_not_split_emoji() {
+        assert_eq!(one_line("👩‍💻hello", 3), "👩‍💻…");
+        assert!(visible_input_tail("abc👩‍💻", 4).ends_with("👩‍💻"));
+        assert_eq!(terminal_text("a\x1b[31m\tb\n"), "a b");
     }
 
     #[test]

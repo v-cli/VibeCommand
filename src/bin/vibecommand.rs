@@ -1,3 +1,3 @@
 fn main() -> anyhow::Result<()> {
-    vc::main_entry()
+    vibecommand::main_entry()
 }

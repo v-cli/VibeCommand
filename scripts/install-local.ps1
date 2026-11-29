@@ -51,7 +51,11 @@ if ($running.Count -gt 0) {
 
 Push-Location $repoRoot
 try {
-    & cargo install --path . --force
+    $cargoOptions = @()
+    if (Test-Path '../.cargo/local-cores.toml') {
+        $cargoOptions = @('--config', '../.cargo/local-cores.toml')
+    }
+    & cargo @cargoOptions install --path . --force
     exit $LASTEXITCODE
 }
 finally {

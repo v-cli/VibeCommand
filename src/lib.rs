@@ -11,6 +11,10 @@ pub mod ui;
 
 use clap::{CommandFactory, Parser};
 use cli::{Cli, Commands};
+use serde_json::{json, Value};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main]
 pub async fn main_entry() -> anyhow::Result<()> {
@@ -35,6 +39,10 @@ async fn run() -> anyhow::Result<()> {
 
     let cli = Cli::parse();
 
+    if matches!(cli.command, Some(Commands::Capabilities)) {
+        return print_capabilities(cli.request_id.as_deref());
+    }
+
     if cli.command.is_none() && cli.ask.is_empty() {
         Cli::command().print_help()?;
         println!();
@@ -47,7 +55,8 @@ async fn run() -> anyhow::Result<()> {
         && !matches!(
             cli.command,
             Some(
-                Commands::Config { .. }
+                Commands::Capabilities
+                    | Commands::Config { .. }
                     | Commands::Setup
                     | Commands::Init
                     | Commands::Doctor { .. }
@@ -66,6 +75,7 @@ async fn run() -> anyhow::Result<()> {
     }
 
     match &cli.command {
+        Some(Commands::Capabilities) => unreachable!("capabilities handled before configuration"),
         Some(Commands::Doctor { action }) => {
             commands::doctor::execute(&mut cfg, action.as_ref())?;
         }
@@ -127,5 +137,64 @@ async fn run() -> anyhow::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn print_capabilities(request_id: Option<&str>) -> anyhow::Result<()> {
+    let schema = |properties: Value, required: Vec<&str>| {
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        })
+    };
+    let command = |name: &str, arguments_schema: Value| {
+        json!({
+            "name": name,
+            "readOnly": true,
+            "supportsDryRun": false,
+            "supportsStream": false,
+            "supportsCancel": false,
+            "argumentsSchema": arguments_schema,
+            "riskLevel": "low",
+            "requiresProject": false,
+            "requiresNetwork": false,
+            "requiresIdentity": false
+        })
+    };
+    let data = json!({
+        "protocolVersion": "1.0",
+        "tool": "vc",
+        "toolVersion": TOOL_VERSION,
+        "commands": [
+            command("doctor", schema(json!({}), vec![])),
+            command("explain", schema(json!({
+                "command": {"type": "array", "items": {"type": "string"}}
+            }), vec!["command"]))
+        ],
+        "dependencies": [],
+        "minimumGuiVersion": "0.1.0"
+    });
+    let generated_id = format!(
+        "vc-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    println!(
+        "{}",
+        serde_json::to_string(&json!({
+            "protocolVersion": "1.0",
+            "tool": "vc",
+            "toolVersion": TOOL_VERSION,
+            "requestId": request_id.unwrap_or(&generated_id),
+            "ok": true,
+            "data": data,
+            "warnings": [],
+            "error": Value::Null
+        }))?
+    );
     Ok(())
 }

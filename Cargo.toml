@@ -1,11 +1,12 @@
 [package]
-name = "vc"
-version = "0.1.0"
+name = "vibecommand"
+version = "0.2.0-alpha.6"
 edition = "2021"
 authors = ["v-cli"]
 description = "VibeCommand (vc) - AI as a bridge to CLI"
 license = "Apache-2.0"
-repository = "https://github.com/v-cli/vc"
+repository = "https://github.com/v-cli/VibeCommand"
+include = ["/src/**", "/locales/**", "/LICENSE", "/README.md", "/VERSION"]
 default-run = "vibecommand"
 
 [[bin]]
@@ -17,7 +18,7 @@ name = "vc"
 path = "src/bin/vc.rs"
 
 [dependencies]
-vibe-core = { git = "https://github.com/v-cli/vibe-core", branch = "main" }
+vibe-core = "=0.2.0-alpha.6"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
@@ -28,6 +29,7 @@ indicatif = "0.17"
 dialoguer = "0.11"
 console = "0.15"
 crossterm = "0.28"
+unicode-segmentation = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5"
 tracing = "0.1"

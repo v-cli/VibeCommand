@@ -10,7 +10,7 @@ pub use vibe_core::config::provider::PROVIDERS;
 use vibe_core::config::ConfigManager;
 
 pub const APP_NAME: &str = "vc";
-pub const VIBE_DIR: &str = ".vibe";
+pub const VIBE_DIR: &str = ".v-cli";
 pub const MAX_AI_PROFILES: u8 = 99;
 
 /// VC-local provider defaults struct.
@@ -169,22 +169,11 @@ fn build_legacy_profile(global: &AppConfig) -> Option<AiProfile> {
 pub fn global_config_path() -> PathBuf {
     ConfigManager::new(APP_NAME)
         .global_config_path()
-        .unwrap_or_else(|| PathBuf::from(".vibe").join(format!("{APP_NAME}.toml")))
-}
-
-fn legacy_global_config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("vibecommand")
-        .join("config.toml")
+        .unwrap_or_else(|| PathBuf::from(".v-cli").join(format!("{APP_NAME}.toml")))
 }
 
 pub fn project_config_path(project_root: &Path) -> PathBuf {
     ConfigManager::new(APP_NAME).project_config_path(project_root)
-}
-
-fn legacy_project_config_path(project_root: &Path) -> PathBuf {
-    project_root.join(".vc").join("config.toml")
 }
 
 pub fn find_project_root() -> PathBuf {
@@ -197,7 +186,6 @@ pub fn find_project_root() -> PathBuf {
     let mut current = cwd.as_path();
     loop {
         let has_marker = project_config_path(current).exists()
-            || legacy_project_config_path(current).exists()
             || current.join(".git").exists()
             || current.join("Cargo.toml").exists()
             || current.join("package.json").exists()
@@ -217,23 +205,13 @@ impl LoadedConfig {
     pub fn load() -> Result<Self> {
         let project_root = find_project_root();
 
-        // Project config: Migrate from legacy directory if needed
-        let legacy_project_dir = project_root.join(".vc");
-        let new_project_dir = project_root.join(VIBE_DIR).join(APP_NAME);
-        let _ =
-            vibe_core::config::legacy::migrate_legacy_config(&legacy_project_dir, &new_project_dir);
+        // Project config uses the unified .v-cli/vc location.
 
-        // Global config: Load using fallback
-        let new_global_path = global_config_path();
-        let global = if new_global_path.exists() {
-            ConfigManager::load_toml::<AppConfig>(&new_global_path).unwrap_or_default()
+        let global_path = global_config_path();
+        let global = if global_path.exists() {
+            ConfigManager::load_toml::<AppConfig>(&global_path).unwrap_or_default()
         } else {
-            let legacy_path = legacy_global_config_path();
-            if legacy_path.exists() {
-                ConfigManager::load_toml::<AppConfig>(&legacy_path).unwrap_or_default()
-            } else {
-                AppConfig::default()
-            }
+            AppConfig::default()
         };
 
         // Project config: Load using ConfigManager

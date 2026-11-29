@@ -12,6 +12,10 @@ AI as a bridge to CLI — translate natural language into shell commands with sa
 - **History**: Searchable execution history with re-run support
 - **i18n**: English, Simplified Chinese, Traditional Chinese
 
+### Agent TUI and terminal compatibility
+
+`vc agent` uses a Rust/crossterm alternate-screen interface. It takes inspiration from pi-tui's visual hierarchy without depending on or porting it. A wide terminal shows a sidebar; a narrow terminal hides it. Below 32 columns or 16 rows, the interface switches to a compact prompt that still accepts input. Rendering leaves the final column free to avoid automatic wrapping and uses `\r\n` in Linux raw mode so new lines start at the left margin. The TUI reflows on resize, supports bracketed paste, and truncates at Unicode grapheme boundaries. Terminals without CSI 2026 synchronized updates ignore that sequence. Emoji widths can still vary by terminal; use a Unicode-capable monospace font. Set `VC_UI_COLOR=0` to disable color.
+
 ## Quick Start
 
 ```bash
@@ -39,7 +43,7 @@ VibeCommand is part of the **Vibe Ecosystem** and shares core infrastructure wit
 | `vibe_core::ui` | Unified terminal UI (CliUi, Tone, spinner, panels) |
 | `vibe_core::security` | Risk analysis (RiskLevel, assess_risk) |
 | `vibe_core::config::provider` | AI provider defaults (ApiFormat, PROVIDERS) |
-| `vibe_core::ignore` | `.vibeignore` rule engine |
+| `vibe_core::ignore` | Unified `.v-cli-ignore` rule engine |
 | `vibe_core::i18n` | Common translation keys |
 
 ## Configuration
@@ -47,13 +51,13 @@ VibeCommand is part of the **Vibe Ecosystem** and shares core infrastructure wit
 ### Project-level
 
 ```
-.vibe/vc/config.toml      # Per-project AI profile & settings
+.v-cli/vc/config.toml      # Per-project AI profile & settings
 ```
 
 ### Global
 
 ```
-~/.config/vibe/vc.toml     # Global AI profiles, language, onboarding state
+~/.config/v-cli/vc.toml     # Global AI profiles, language, onboarding state
 ```
 
 ### Environment Variables
@@ -69,43 +73,33 @@ VibeCommand is part of the **Vibe Ecosystem** and shares core infrastructure wit
 
 ## Installation & Updating
 
-To install or update `vc` locally, you can use Cargo. Because the `vibe-core` dependency might only be available locally during early development, the `Cargo.toml` is configured to use the local path by default.
+Once published, run `cargo install vibecommand --version 0.2.0-alpha.6 --locked`; the package installs both `vc` and `vibecommand`. For a local build from the family checkout:
 
 ```bash
 # Compile and install (or force update) the `vc` and `vibecommand` commands globally
-cargo install --path . --force
+cargo --config ../.cargo/local-cores.toml install --path . --force
+
+# Linux: inspect the actual executable before testing a rebuilt TUI
+# A ~/.local/bin/vc wrapper may take precedence over ~/.cargo/bin/vc.
+type -a vc
+readlink -f "$(command -v vc)"
 
 # Windows helper: stop locked installed processes before reinstalling
 powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1 -StopRunningProcesses
 ```
 
+On Linux, if `vc` resolves to a shell wrapper, inspect that wrapper's `exec` target too: `readlink -f` only resolves the wrapper itself. `cargo install --force` updates `~/.cargo/bin/vc`, not a separate binary selected by a wrapper or an earlier PATH entry. When testing a local build, invoke `./target/release/vc agent` directly, or update the wrapper's target explicitly.
+
 On Windows, `cargo install` cannot overwrite a running `.exe`. If you see `failed to move ... vibecommand.exe` with `Access is denied (os error 5)`, another `vc` or `vibecommand` process is still running. Close it first, or use the helper script above.
 
-## Local vs. Remote `vibe-core` Configuration
+## Dependency resolution
 
-Rust's `cargo install` command ignores local patch files like `.cargo/config.toml` by design. Furthermore, `Cargo.toml` does not allow specifying both a `git` and `path` source simultaneously.
-
-The dependency is therefore managed directly in `Cargo.toml`:
-
-**Option 1: local path (current default for local development)**
-While `vibe-core` is developed as a sibling repository, `Cargo.toml` points to the relative path:
-```toml
-[dependencies]
-vibe-core = { path = "../vibe-core" }
-```
-This keeps local builds and installs working. On Windows, make sure any running `vc.exe` or `vibecommand.exe` process is closed before reinstalling.
-
-**Option 2: remote GitHub tag (for published releases or remote builds)**
-After `vibe-core` is pushed and tagged, update `Cargo.toml` to use the remote Git tag:
-```toml
-[dependencies]
-vibe-core = { git = "https://github.com/v-cli/vibe-core", tag = "v0.1.0" }
-```
+The manifest depends on the registry version `vibe-core = "=0.2.0-alpha.6"`. For development before that version is published, run Cargo from within the family checkout: pass `--config ../.cargo/local-cores.toml` from this project's directory to select the sibling source. That override is not part of the published package.
 
 ## Uninstallation
 
 ```bash
-cargo uninstall vc
+cargo uninstall vibecommand
 ```
 
 
@@ -114,8 +108,8 @@ cargo uninstall vc
 
 ### Prerequisites
 
-- Rust 1.75+
-- Clone `vibe-core` adjacent to this repo
+- A current stable Rust toolchain
+- The family checkout for development against unpublished `vibe-core` changes
 
 ### Setup
 
@@ -124,17 +118,15 @@ cargo uninstall vc
 git clone <repo-url> _v-cli_
 cd _v-cli_/VibeCommand
 
-# vibe-core is resolved from the sibling path declared in Cargo.toml:
-# vibe-core = { path = "../vibe-core" }
+# Explicitly select the local core for pre-release development.
 
 # Build
-cargo build
+cargo --config ../.cargo/local-cores.toml build
 
 # Run tests
-cargo test
+cargo --config ../.cargo/local-cores.toml test --locked
 ```
 
-> **Note**: `.cargo/config.toml` is in `.gitignore` and must never be committed. It enables local development against a checkout of `vibe-core` without changing `Cargo.toml`.
 
 ## License
 
