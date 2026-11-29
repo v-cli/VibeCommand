@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod catalog;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -16,9 +17,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub fn main_entry() -> anyhow::Result<()> {
+    run_entry(Cli::parse())
+}
+
+pub fn agent_entry() -> anyhow::Result<()> {
+    let args = ["vc".into(), "agent".into()]
+        .into_iter()
+        .chain(std::env::args_os().skip(1));
+    run_entry(Cli::parse_from(args))
+}
+
 #[tokio::main]
-pub async fn main_entry() -> anyhow::Result<()> {
-    if let Err(error) = run().await {
+async fn run_entry(cli: Cli) -> anyhow::Result<()> {
+    if let Err(error) = run(cli).await {
         let language = config::LoadedConfig::load()
             .map(|cfg| cfg.language().to_string())
             .unwrap_or_else(|_| "en".to_string());
@@ -31,13 +43,11 @@ pub async fn main_entry() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(cli: Cli) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_ansi(false)
         .init();
-
-    let cli = Cli::parse();
 
     if matches!(cli.command, Some(Commands::Capabilities)) {
         return print_capabilities(cli.request_id.as_deref());

@@ -19,6 +19,15 @@ AI as a bridge to CLI — translate natural language into shell commands with sa
 ## Quick Start
 
 ```bash
+# Open the agent TUI (va = vibeagent = vc agent)
+va
+vibeagent "explain the build steps"
+
+# Browse the offline v-cli directory (vcli = vibecli = v-cli)
+vcli                 # same overview as vcli -h: tools, featured commands, and options
+vibecli VibeVersion  # look up a project by name
+v-cli sync plan      # find a featured command
+
 # First run triggers onboarding wizard
 vc ask "list all files larger than 100MB"
 
@@ -73,10 +82,10 @@ VibeCommand is part of the **Vibe Ecosystem** and shares core infrastructure wit
 
 ## Installation & Updating
 
-Once published, run `cargo install vibecommand --version 0.2.0-alpha.6 --locked`; the package installs both `vc` and `vibecommand`. For a local build from the family checkout:
+Once published, run `cargo install vibecommand --version 0.2.0-alpha.6 --locked`; the package installs `vc` / `vibecommand`, the `va` / `vibeagent` agent shortcuts, and the `vcli` / `vibecli` / `v-cli` directory. The directory lists representative commands without installing or invoking the other tools; use each tool's `--help` for its full command list. For a local build from the family checkout:
 
 ```bash
-# Compile and install (or force update) the `vc` and `vibecommand` commands globally
+# Compile and install (or force update) all VibeCommand entry points
 cargo --config ../.cargo/local-cores.toml install --path . --force
 
 # Linux: inspect the actual executable before testing a rebuilt TUI
@@ -87,6 +96,8 @@ readlink -f "$(command -v vc)"
 # Windows helper: stop locked installed processes before reinstalling
 powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1 -StopRunningProcesses
 ```
+
+If Bash reports `va: command not found` or `vcli: command not found` after installation, run `cargo install --list` and `command -v vcli`. Cargo's install directory must be on `PATH`. For the default install location, `export PATH="$PATH:$HOME/.cargo/bin"` makes the new commands available without taking precedence over existing launchers. Add that line to `~/.bashrc` to keep it for future Bash sessions, or link just the new commands into a directory already on `PATH`.
 
 On Linux, if `vc` resolves to a shell wrapper, inspect that wrapper's `exec` target too: `readlink -f` only resolves the wrapper itself. `cargo install --force` updates `~/.cargo/bin/vc`, not a separate binary selected by a wrapper or an earlier PATH entry. When testing a local build, invoke `./target/release/vc agent` directly, or update the wrapper's target explicitly.
 

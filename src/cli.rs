@@ -78,7 +78,7 @@ pub enum Commands {
         #[arg(short = 'l', long = "list")]
         list_languages: bool,
     },
-    /// Launch interactive agent TUI
+    /// Launch interactive agent TUI (also available as va or vibeagent)
     Agent {
         /// Initial task for the agent
         task: Vec<String>,

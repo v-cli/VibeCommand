@@ -8,7 +8,12 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 $ownedPaths = @(
     (Join-Path $cargoBin 'vc.exe'),
-    (Join-Path $cargoBin 'vibecommand.exe')
+    (Join-Path $cargoBin 'vibecommand.exe'),
+    (Join-Path $cargoBin 'va.exe'),
+    (Join-Path $cargoBin 'vibeagent.exe'),
+    (Join-Path $cargoBin 'vcli.exe'),
+    (Join-Path $cargoBin 'vibecli.exe'),
+    (Join-Path $cargoBin 'v-cli.exe')
 ) | ForEach-Object { [System.IO.Path]::GetFullPath($_).ToLowerInvariant() }
 
 $running = @(Get-CimInstance Win32_Process | Where-Object {

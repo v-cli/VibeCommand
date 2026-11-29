@@ -6,7 +6,7 @@ authors = ["v-cli"]
 description = "VibeCommand (vc) - AI as a bridge to CLI"
 license = "Apache-2.0"
 repository = "https://github.com/v-cli/VibeCommand"
-include = ["/src/**", "/locales/**", "/LICENSE", "/README.md", "/VERSION"]
+include = ["/src/**", "/tests/**", "/locales/**", "/LICENSE", "/README.md", "/VERSION"]
 default-run = "vibecommand"
 
 [[bin]]
@@ -16,6 +16,26 @@ path = "src/bin/vibecommand.rs"
 [[bin]]
 name = "vc"
 path = "src/bin/vc.rs"
+
+[[bin]]
+name = "vibeagent"
+path = "src/bin/vibeagent.rs"
+
+[[bin]]
+name = "va"
+path = "src/bin/va.rs"
+
+[[bin]]
+name = "vibecli"
+path = "src/bin/vibecli.rs"
+
+[[bin]]
+name = "vcli"
+path = "src/bin/vcli.rs"
+
+[[bin]]
+name = "v-cli"
+path = "src/bin/v-cli.rs"
 
 [dependencies]
 vibe-core = "=0.2.0-alpha.6"
