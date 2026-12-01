@@ -22,7 +22,8 @@ pub fn main_entry() -> anyhow::Result<()> {
 }
 
 pub fn agent_entry() -> anyhow::Result<()> {
-    let args = ["vc".into(), "agent".into()]
+    let vc = format!("vc{}", std::env::consts::EXE_SUFFIX);
+    let args = [vc.into(), "agent".into()]
         .into_iter()
         .chain(std::env::args_os().skip(1));
     run_entry(Cli::parse_from(args))
