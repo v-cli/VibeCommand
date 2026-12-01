@@ -10,7 +10,7 @@ docs/
 
 # Rust build artifacts
 target/
-Cargo.lock
+# Track Cargo.lock: release CI builds all CLI entry points with --locked.
 
 # Runtime data
 *.db

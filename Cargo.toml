@@ -57,3 +57,8 @@ tracing-subscriber = "0.3"
 anyhow = "1"
 thiserror = "1"
 async-trait = "0.1"
+semver = "1"
+
+# Standalone checkout bridge until this exact core version is available on crates.io.
+[patch.crates-io]
+vibe-core = { git = "https://github.com/v-cli/vibe-core.git", rev = "734a52f161b105323369ccfb397799e3379fabc5" }

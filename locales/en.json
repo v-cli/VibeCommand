@@ -55,6 +55,8 @@
   "current_version": "Current version: {version} ({build})",
   "update_source_missing": "No update source configured for this build.",
   "set_update_source": "Set VC_UPDATE_MANIFEST_URL to enable remote update checks.",
+  "custom_update_info_only": "Using a custom source for discovery only; nothing is downloaded or installed.",
+  "no_eligible_release": "No published release matches this channel.",
   "already_latest": "You are already on the latest version.",
   "update_available": "Update available: {version}",
   "update_notes": "Notes: {notes}",

@@ -22,7 +22,8 @@ pub fn main_entry() -> anyhow::Result<()> {
 }
 
 pub fn agent_entry() -> anyhow::Result<()> {
-    let args = ["vc".into(), "agent".into()]
+    let vc = format!("vc{}", std::env::consts::EXE_SUFFIX);
+    let args = [vc.into(), "agent".into()]
         .into_iter()
         .chain(std::env::args_os().skip(1));
     run_entry(Cli::parse_from(args))
@@ -30,6 +31,14 @@ pub fn agent_entry() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn run_entry(cli: Cli) -> anyhow::Result<()> {
+    // Update checks must work without project config, AI onboarding or shell setup,
+    // including the failure path (which otherwise reloads config to format errors).
+    if let Some(Commands::Update { check }) = &cli.command {
+        if !commands::update::execute(*check, cli.json, cli.request_id.as_deref()).await? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Err(error) = run(cli).await {
         let language = config::LoadedConfig::load()
             .map(|cfg| cfg.language().to_string())
@@ -135,9 +144,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Commands::Setup) | Some(Commands::Init) => {
             onboarding::run_onboarding(&mut cfg)?;
         }
-        Some(Commands::Update { check }) => {
-            commands::update::execute(&cfg, *check).await?;
-        }
+        Some(Commands::Update { .. }) => unreachable!("update handled before configuration"),
         None => {
             if cli.ask.is_empty() {
                 commands::agent::execute("", &cfg).await?;
@@ -186,6 +193,10 @@ fn print_capabilities(request_id: Option<&str>) -> anyhow::Result<()> {
         "dependencies": [],
         "minimumGuiVersion": "0.1.0"
     });
+    print_envelope(request_id, data, Value::Null)
+}
+
+fn print_envelope(request_id: Option<&str>, data: Value, error: Value) -> anyhow::Result<()> {
     let generated_id = format!(
         "vc-{}",
         SystemTime::now()
@@ -200,10 +211,10 @@ fn print_capabilities(request_id: Option<&str>) -> anyhow::Result<()> {
             "tool": "vc",
             "toolVersion": TOOL_VERSION,
             "requestId": request_id.unwrap_or(&generated_id),
-            "ok": true,
+            "ok": error.is_null(),
             "data": data,
             "warnings": [],
-            "error": Value::Null
+            "error": error
         }))?
     );
     Ok(())

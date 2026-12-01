@@ -1,0 +1,101 @@
+use serde_json::Value;
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    process::{Command, Stdio},
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+// Exercise the installed CLI contract, with no public network and an unusable project config.
+fn check(reply: &str, expect_ok: bool) -> Value {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/version", socket.local_addr().unwrap());
+    let reply = reply.to_owned();
+    thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).unwrap();
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "vc-update-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = dir.join(".v-cli/vc");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "invalid [toml").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vc"))
+        .args([
+            "update",
+            "--check",
+            "--json",
+            "--request-id",
+            "check-42",
+            "--non-interactive",
+        ])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .env("VC_UPDATE_MANIFEST_URL", url)
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(config.join("config.toml")).unwrap(),
+        "invalid [toml"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(output.status.success(), expect_ok, "{:?}", output);
+    assert!(output.stderr.is_empty(), "{:?}", output);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], expect_ok);
+    assert_eq!(json["requestId"], "check-42");
+    assert_eq!(json["tool"], "vc");
+    json
+}
+
+#[test]
+fn checks_are_read_only_and_semver_ordered() {
+    for (version, expected) in [
+        ("0.0.1", "upToDate"),
+        (env!("CARGO_PKG_VERSION"), "upToDate"),
+        ("99.0.0", "updateAvailable"),
+    ] {
+        let body = format!(
+            r#"{{"version":"{version}","download_url":"https://invalid.example/do-not-fetch"}}"#
+        );
+        let json = check(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            true,
+        );
+        assert_eq!(json["data"]["source"], "custom");
+        assert_eq!(json["data"]["installed"], false);
+        assert_eq!(json["data"]["latest"], version);
+        assert_eq!(json["data"]["status"], expected);
+    }
+}
+
+#[test]
+fn errors_are_structured_and_nonzero() {
+    for response in [
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"2026.11.29.02\"}",
+    ] {
+        let json = check(response, false);
+        assert_eq!(json["error"]["code"], "update_check_failed");
+        assert!(json["data"].is_null());
+    }
+}

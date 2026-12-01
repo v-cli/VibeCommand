@@ -5,6 +5,29 @@ fn run(bin: &str, args: &[&str]) -> Output {
 }
 
 #[test]
+fn all_entry_points_report_the_package_version() {
+    for bin in [
+        env!("CARGO_BIN_EXE_vc"),
+        env!("CARGO_BIN_EXE_vibecommand"),
+        env!("CARGO_BIN_EXE_va"),
+        env!("CARGO_BIN_EXE_vibeagent"),
+        env!("CARGO_BIN_EXE_vcli"),
+        env!("CARGO_BIN_EXE_vibecli"),
+        env!("CARGO_BIN_EXE_v-cli"),
+    ] {
+        let result = run(bin, &["--version"]);
+        assert!(result.status.success(), "{bin}");
+        assert_eq!(
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .split_whitespace()
+                .last(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
 fn agent_shortcuts_use_agent_parser() {
     let help = run(env!("CARGO_BIN_EXE_vc"), &["agent", "--help"]);
     assert!(help.status.success());
