@@ -61,7 +61,7 @@
   "update_available": "Update available: {version}",
   "update_notes": "Notes: {notes}",
   "download": "Download: {url}",
-  "auto_update_not_configured": "Automatic replacement is not configured in this build yet.",
+  "managed_update_hint": "Discovery does not install anything. For a managed installation, see vc update --help for signed bundle upgrades.",
   "not_set": "(not set)",
   "onboarding_title": "Welcome to VibeCommand",
   "onboarding_intro": "Let's finish the first-run setup.",

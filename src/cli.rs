@@ -87,12 +87,33 @@ pub enum Commands {
     Setup,
     /// Initialize VibeCommand (alias for setup)
     Init,
-    /// Check VibeCommand releases (read-only; installation is not yet enabled)
-    Update {
-        /// Explicitly query available versions without installing anything
-        #[arg(long)]
-        check: bool,
-    },
+    /// Discover releases, or switch a managed installation using a signed bundle
+    Update(UpdateArgs),
+}
+
+#[derive(clap::Args)]
+pub struct UpdateArgs {
+    /// Query available versions without installing anything (also the default)
+    #[arg(long, conflicts_with_all = ["from", "rollback"])]
+    pub check: bool,
+    /// Local directory containing the archive, signed manifest and provenance bundle
+    #[arg(long, requires_all = ["to", "commit", "yes"], conflicts_with = "rollback")]
+    pub from: Option<std::path::PathBuf>,
+    /// Expected version, obtained independently from the tag/run
+    #[arg(long, requires = "from")]
+    pub to: Option<String>,
+    /// Full commit of the expected tag/run
+    #[arg(long, requires = "from")]
+    pub commit: Option<String>,
+    /// Restore the retained previous managed version
+    #[arg(long, requires = "yes")]
+    pub rollback: bool,
+    /// Operate on a main-branch rehearsal installation instead of tag releases
+    #[arg(long, requires = "yes")]
+    pub rehearsal: bool,
+    /// Explicit consent to a managed installation change
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Subcommand)]

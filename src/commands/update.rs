@@ -1,4 +1,4 @@
-//! Read-only discovery. An unsigned tag or legacy manifest is never install authority.
+//! Discovery and explicit managed operations are separate: a discovered URL is never install authority.
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{redirect::Policy, Client, Url};
 use semver::Version;
@@ -101,7 +101,83 @@ async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>
     bail!("release listing exceeds scan limit; cannot determine latest version")
 }
 
-pub async fn execute(check_only: bool, machine: bool, request_id: Option<&str>) -> Result<bool> {
+fn managed(args: &crate::cli::UpdateArgs) -> Result<()> {
+    ensure!(args.yes, "managed changes require --yes");
+    let exe = env::current_exe()?;
+    let generation = exe.parent().context("unknown install location")?;
+    let versions = generation.parent().context("unknown install location")?;
+    ensure!(
+        generation.file_name().and_then(|n| n.to_str()) == Some(CURRENT)
+            && versions.file_name().and_then(|n| n.to_str()) == Some("versions"),
+        "not a managed VC installation; use your original installer (no files changed)"
+    );
+    let root = versions.parent().context("missing install root")?;
+    let cwd = env::current_dir()?.canonicalize()?;
+    let python_name = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let python = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|p| p.is_absolute() && p.canonicalize().is_ok_and(|v| v != cwd))
+        .map(|p| p.join(python_name))
+        .find(|p| p.is_file())
+        .context("trusted Python 3.9+ required on PATH")?;
+    let mut cmd = std::process::Command::new(python);
+    cmd.args([
+        "-I",
+        "-c",
+        include_str!("managed_install.py"),
+        if args.rollback { "rollback" } else { "upgrade" },
+    ]);
+    cmd.arg("--root").arg(root).arg("--running").arg(&exe);
+    if args.rehearsal {
+        cmd.arg("--rehearsal");
+    }
+    if let Some(dir) = &args.from {
+        cmd.arg("--bundle")
+            .arg(std::path::absolute(dir)?)
+            .arg("--version")
+            .arg(args.to.as_deref().context("missing --to")?)
+            .arg("--commit")
+            .arg(args.commit.as_deref().context("missing --commit")?);
+    }
+    let output = cmd.output().context("starting managed VC installer")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+pub async fn execute(
+    args: &crate::cli::UpdateArgs,
+    machine: bool,
+    request_id: Option<&str>,
+) -> Result<bool> {
+    if args.from.is_some() || args.rollback {
+        let result = managed(args);
+        if machine {
+            match &result {
+                Ok(()) => crate::print_envelope(
+                    request_id,
+                    json!({"status": if args.rollback {"rolledBack"} else {"upgraded"}}),
+                    Value::Null,
+                )?,
+                Err(err) => crate::print_envelope(
+                    request_id,
+                    Value::Null,
+                    json!({"code":"managed_update_failed", "message":err.to_string(), "retryable":false, "details":{}}),
+                )?,
+            }
+        } else if let Err(err) = &result {
+            eprintln!("vc update: {err}");
+        } else {
+            println!("VC managed installation switched. Run vc --version to inspect it.");
+        }
+        return Ok(result.is_ok());
+    }
     let current = Version::parse(CURRENT)?;
     let result = async {
         let client = Client::builder()
@@ -170,8 +246,8 @@ pub async fn execute(check_only: bool, machine: bool, request_id: Option<&str>) 
                 )
             );
         }
-        if !check_only {
-            println!("{}", t("auto_update_not_configured", &lang));
+        if !args.check {
+            println!("{}", t("managed_update_hint", &lang));
         }
     }
     Ok(true)

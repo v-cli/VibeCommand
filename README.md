@@ -109,6 +109,23 @@ On Windows, `cargo install` cannot overwrite a running `.exe`. If you see `faile
 
 `VC_UPDATE_MANIFEST_URL` optionally selects a legacy `{ "version": "1.2.3" }` endpoint for discovery only (HTTPS, or HTTP on loopback for tests). No redirects, remote notes or download links are acted on. This is **discovery, not signature verification or installation**. Bare `vc update` also remains read-only in this pilot. Normal launches do not contact the update service. `VIBE_LANG` can select the language for this config-independent command.
 
+### Installing and switching a managed portable bundle
+
+Linux x86_64 GNU and Windows x64 MSVC candidates contain the seven programs, a small native launcher and the license in a ZIP. Install from a **separately trusted checkout** using Python 3.9+ and a recent trusted `gh` on PATH. Use a trusted shell, a private local filesystem (user-only ACL on Windows) and a new directory under an existing parent. The installer never searches PATH for an existing VC to overwrite, edits a shell profile, or requests elevation. Keep the archive, its `vc-<version>.json` manifest and `provenance.json` together. Get the expected full commit SHA and version independently from the intended tag/run, not the download. Verification uses GitHub Actions/Sigstore provenance for the exact workflow/ref/commit; `gh` may need network access for trust material.
+
+```sh
+# Example commands for Bash; use python and <root>\bin\vc.exe in PowerShell.
+python3 -I src/commands/managed_install.py install --root "$ROOT" --bundle "$BUNDLE" --version "$VERSION" --commit "$SHA"
+"$ROOT/bin/vc" --version
+# BUNDLE, NEXT_VERSION and NEXT_SHA now describe the independently selected new tag.
+"$ROOT/bin/vc" update --from "$BUNDLE" --to "$NEXT_VERSION" --commit "$NEXT_SHA" --yes
+"$ROOT/bin/vc" update --rollback --yes
+```
+
+For a **manual Actions rehearsal only**, add `--rehearsal` to each install, upgrade and rollback. Download and unpack the outer `release-candidate` artifact; do not extract the inner ZIPs. `main` produces two synthetic prerelease builds (`.pilot.1` and `.pilot.2` for an alpha), not a published update. A rehearsal receipt or signature cannot be used as a release tag signature. Protect `main`, release tags and workflow changes. No Windows Authenticode signature is implied.
+
+Only add `<root>/bin` to PATH if you want this installation. Its stable launchers forward arguments to the active generation. Upgrade validates the receipt, checks a private copy of the signed archive, stages and tests every entry, then switches one active-version file. Keep the previous generation for explicit rollback; a failed switch leaves the old activation unchanged. Launchers are not overwritten during upgrades. Close any running tools before uninstalling: remove only this dedicated install root and your PATH entry. No automatic pruning, launcher schema migration or crash/power-loss cleanup is promised. An interrupted first install may leave an incomplete new root; inspect it rather than reusing or forcibly overwriting it. Cargo/system/manual installs are not managed by this installer. Automatic fetching and startup reminders are not enabled.
+
 ## Dependency resolution
 
 The registry requirement remains `vibe-core = "=0.2.0-alpha.6"`. Until that version is published, this checkout patches it to an immutable commit in the official `v-cli/vibe-core` repository; the tracked `Cargo.lock` records that Git source. A first standalone build needs network access to fetch dependencies but does not need sibling repositories. This is a **binary-build bridge**, not crates.io publication. Before publishing the CLI crate, verify the approved core version on crates.io, remove the Git patch, refresh/review the lock (registry source and checksum), and validate the packaged crate in isolation. For joint development only, explicitly pass `--config ../.cargo/local-cores.toml` in a separate working copy; do not commit the resulting path-based lock.
