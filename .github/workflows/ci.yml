@@ -1,0 +1,21 @@
+name: Standalone CLI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  locked:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 test --locked
+          cargo +1.100.0 build --locked --release --bins
+          git diff --exit-code -- Cargo.lock

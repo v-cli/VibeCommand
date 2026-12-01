@@ -82,11 +82,11 @@ VibeCommand is part of the **Vibe Ecosystem** and shares core infrastructure wit
 
 ## Installation & Updating
 
-Once published, run `cargo install vibecommand --version 0.2.0-alpha.6 --locked`; the package installs `vc` / `vibecommand`, the `va` / `vibeagent` agent shortcuts, and the `vcli` / `vibecli` / `v-cli` directory. The directory lists representative commands without installing or invoking the other tools; use each tool's `--help` for its full command list. For a local build from the family checkout:
+Once published, run `cargo install vibecommand --version 0.2.0-alpha.6 --locked`; the package installs `vc` / `vibecommand`, the `va` / `vibeagent` agent shortcuts, and the `vcli` / `vibecli` / `v-cli` directory. The directory lists representative commands without installing or invoking the other tools; use each tool's `--help` for its full command list. For a standalone build from this repository:
 
 ```bash
 # Compile and install (or force update) all VibeCommand entry points
-cargo --config ../.cargo/local-cores.toml install --path . --force
+cargo install --locked --path . --force
 
 # Linux: inspect the actual executable before testing a rebuilt TUI
 # A ~/.local/bin/vc wrapper may take precedence over ~/.cargo/bin/vc.
@@ -103,9 +103,15 @@ On Linux, if `vc` resolves to a shell wrapper, inspect that wrapper's `exec` tar
 
 On Windows, `cargo install` cannot overwrite a running `.exe`. If you see `failed to move ... vibecommand.exe` with `Access is denied (os error 5)`, another `vc` or `vibecommand` process is still running. Close it first, or use the helper script above.
 
+### Checking for a newer CLI
+
+`vc update --check` (or `vibecommand update --check`) explicitly queries published GitHub Releases in `v-cli/VibeCommand`. No project, AI configuration, onboarding or token is required. `--json` emits a single Protocol v1 envelope; `--request-id` is preserved. An empty channel is `noEligibleRelease`, not a network error. HTTP errors (including GitHub rate limits), invalid metadata and timeouts exit nonzero. The stable channel ignores prereleases; prerelease builds consider both. Only `v<SemVer>` tags count, and Cargo SemVer precedence, not the date in `VERSION`, determines whether a version is newer.
+
+`VC_UPDATE_MANIFEST_URL` optionally selects a legacy `{ "version": "1.2.3" }` endpoint for discovery only (HTTPS, or HTTP on loopback for tests). No redirects, remote notes or download links are acted on. This is **discovery, not signature verification or installation**. Bare `vc update` also remains read-only in this pilot. Normal launches do not contact the update service. `VIBE_LANG` can select the language for this config-independent command.
+
 ## Dependency resolution
 
-The manifest depends on the registry version `vibe-core = "=0.2.0-alpha.6"`. For development before that version is published, run Cargo from within the family checkout: pass `--config ../.cargo/local-cores.toml` from this project's directory to select the sibling source. That override is not part of the published package.
+The registry requirement remains `vibe-core = "=0.2.0-alpha.6"`. Until that version is published, this checkout patches it to an immutable commit in the official `v-cli/vibe-core` repository; the tracked `Cargo.lock` records that Git source. A first standalone build needs network access to fetch dependencies but does not need sibling repositories. This is a **binary-build bridge**, not crates.io publication. Before publishing the CLI crate, verify the approved core version on crates.io, remove the Git patch, refresh/review the lock (registry source and checksum), and validate the packaged crate in isolation. For joint development only, explicitly pass `--config ../.cargo/local-cores.toml` in a separate working copy; do not commit the resulting path-based lock.
 
 ## Uninstallation
 
@@ -120,22 +126,15 @@ cargo uninstall vibecommand
 ### Prerequisites
 
 - A current stable Rust toolchain
-- The family checkout for development against unpublished `vibe-core` changes
+- Git and native build tools (including a C compiler for bundled SQLite)
 
 ### Setup
 
 ```bash
-# Clone the unified workspace, then enter this module
-git clone <repo-url> _v-cli_
-cd _v-cli_/VibeCommand
-
-# Explicitly select the local core for pre-release development.
-
-# Build
-cargo --config ../.cargo/local-cores.toml build
-
-# Run tests
-cargo --config ../.cargo/local-cores.toml test --locked
+git clone https://github.com/v-cli/VibeCommand.git
+cd VibeCommand
+cargo build --locked --release --bins
+cargo test --locked
 ```
 
 

@@ -1,110 +1,201 @@
-use anyhow::Result;
-use serde::Deserialize;
+//! Read-only discovery. An unsigned tag or legacy manifest is never install authority.
+use anyhow::{bail, ensure, Context, Result};
+use reqwest::{redirect::Policy, Client, Url};
+use semver::Version;
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
+use std::{env, time::Duration};
 
-use crate::config::LoadedConfig;
-use crate::i18n::tf;
-use crate::ui::{CliUi, Tone};
+use crate::i18n::{t, tf};
 
-const BUILD_VERSION: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/VERSION"));
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const BUILD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/VERSION"));
+const RELEASES: &str = "https://api.github.com/repos/v-cli/VibeCommand/releases";
+const PAGE: usize = 30;
 
-#[derive(Debug, Deserialize)]
-struct UpdateManifest {
-    version: String,
-    download_url: Option<String>,
-    notes: Option<String>,
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
 }
 
-pub async fn execute(_config: &LoadedConfig, check: bool) -> Result<()> {
-    let current_build = BUILD_VERSION.trim();
-    let language = _config.language();
-    let ui = CliUi::default();
-    ui.status_line(
-        &tf(
-            "current_version",
-            language,
-            &[
-                ("version", env!("CARGO_PKG_VERSION")),
-                ("build", current_build),
-            ],
-        ),
-        "status",
-        Tone::Info,
-    );
+#[derive(Deserialize)]
+struct LegacyManifest {
+    version: String,
+}
 
-    let manifest_url = match std::env::var("VC_UPDATE_MANIFEST_URL") {
-        Ok(value) if !value.trim().is_empty() => value,
-        _ => {
-            ui.status_line(
-                &crate::i18n::t("update_source_missing", language),
-                "warning",
-                Tone::Warning,
-            );
-            if !check {
-                ui.status_line(
-                    &crate::i18n::t("set_update_source", language),
-                    "info",
-                    Tone::Info,
-                );
+fn select(current: &Version, best: &mut Option<Version>, candidate: Version, preview: bool) {
+    if current.pre.is_empty() && (preview || !candidate.pre.is_empty()) {
+        return;
+    }
+    if best
+        .as_ref()
+        .is_none_or(|old| candidate.cmp_precedence(old).is_gt())
+    {
+        *best = Some(candidate);
+    }
+}
+
+async fn fetch<T: DeserializeOwned>(client: &Client, url: Url) -> Result<T> {
+    let mut response = client.get(url).send().await.map_err(|e| e.without_url())?;
+    ensure!(
+        response.status().is_success(),
+        "update source returned HTTP {}",
+        response.status().as_u16()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        ensure!(
+            bytes.len() + chunk.len() <= 2 * 1024 * 1024,
+            "update metadata exceeds size limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid update metadata"))
+}
+
+fn custom_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).context("invalid VC_UPDATE_MANIFEST_URL")?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    ensure!(url.username().is_empty() && url.password().is_none() && url.host().is_some()
+        && (url.scheme() == "https" || (url.scheme() == "http" && loopback)),
+        "custom update source must be HTTPS (HTTP allowed on loopback only), without embedded credentials");
+    Ok(url)
+}
+
+async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>, &'static str)> {
+    let mut best = None;
+    if let Some(raw) = env::var_os("VC_UPDATE_MANIFEST_URL").filter(|v| !v.is_empty()) {
+        let url = custom_url(
+            raw.to_str()
+                .context("invalid VC_UPDATE_MANIFEST_URL")?
+                .trim(),
+        )?;
+        let manifest: LegacyManifest = fetch(client, url).await?;
+        let ver = Version::parse(manifest.version.trim())
+            .map_err(|_| anyhow::anyhow!("manifest version must be SemVer"))?;
+        select(current, &mut best, ver, false);
+        return Ok((best, "custom"));
+    }
+    for page in 1..=10 {
+        let url = Url::parse_with_params(
+            RELEASES,
+            &[("page", page.to_string()), ("per_page", PAGE.to_string())],
+        )?;
+        let releases: Vec<Release> = fetch(client, url).await?;
+        let last = releases.len() < PAGE;
+        for release in releases.into_iter().filter(|r| !r.draft) {
+            if let Some(ver) = release
+                .tag_name
+                .strip_prefix('v')
+                .and_then(|s| Version::parse(s).ok())
+            {
+                select(current, &mut best, ver, release.prerelease);
             }
-            return Ok(());
+        }
+        if last {
+            return Ok((best, "github"));
+        }
+    }
+    bail!("release listing exceeds scan limit; cannot determine latest version")
+}
+
+pub async fn execute(check_only: bool, machine: bool, request_id: Option<&str>) -> Result<bool> {
+    let current = Version::parse(CURRENT)?;
+    let result = async {
+        let client = Client::builder()
+            .user_agent(concat!("vibecommand/", env!("CARGO_PKG_VERSION")))
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .build()?;
+        tokio::time::timeout(Duration::from_secs(10), discover(&client, &current))
+            .await
+            .context("update check timed out")?
+    }
+    .await;
+    let (best, source) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            if machine {
+                crate::print_envelope(
+                    request_id,
+                    Value::Null,
+                    json!({"code":"update_check_failed", "message":error.to_string(), "retryable":false, "details":{}}),
+                )?;
+            } else {
+                eprintln!("vc update: {error}");
+            }
+            return Ok(false);
         }
     };
-
-    let manifest = ui
-        .run_with_spinner_async(
-            &crate::i18n::t("checking_for_updates", language),
-            "status",
-            || async {
-                reqwest::get(&manifest_url)
-                    .await?
-                    .json::<UpdateManifest>()
-                    .await
-            },
-        )
-        .await?;
-    if manifest.version.trim() == current_build
-        || manifest.version.trim() == env!("CARGO_PKG_VERSION")
-    {
-        ui.status_line(
-            &crate::i18n::t("already_latest", language),
-            "success",
-            Tone::Success,
+    let available = best
+        .as_ref()
+        .is_some_and(|v| v.cmp_precedence(&current).is_gt());
+    let latest = best.as_ref().map(ToString::to_string);
+    if machine {
+        crate::print_envelope(
+            request_id,
+            json!({"current":CURRENT, "latest":latest, "source":source,
+            "channel":if current.pre.is_empty() {"stable"} else {"preview"},
+            "status":if available {"updateAvailable"} else if best.is_none() {"noEligibleRelease"} else {"upToDate"},
+            "installed":false}),
+            Value::Null,
+        )?;
+    } else {
+        let lang = vibe_core::i18n::I18n::detect_locale();
+        println!(
+            "{}",
+            tf(
+                "current_version",
+                &lang,
+                &[("version", CURRENT), ("build", BUILD.trim())]
+            )
         );
-        return Ok(());
+        if source == "custom" {
+            println!("{}", t("custom_update_info_only", &lang));
+        }
+        if let Some(ver) = latest.filter(|_| available) {
+            println!("{}", tf("update_available", &lang, &[("version", &ver)]));
+        } else {
+            println!(
+                "{}",
+                t(
+                    if best.is_none() {
+                        "no_eligible_release"
+                    } else {
+                        "already_latest"
+                    },
+                    &lang
+                )
+            );
+        }
+        if !check_only {
+            println!("{}", t("auto_update_not_configured", &lang));
+        }
     }
+    Ok(true)
+}
 
-    ui.status_line(
-        &tf(
-            "update_available",
-            language,
-            &[("version", manifest.version.as_str())],
-        ),
-        "info",
-        Tone::Info,
-    );
-    if let Some(notes) = manifest.notes.as_deref() {
-        ui.panel(
-            &crate::i18n::t("update_notes_title", language),
-            notes,
-            "info",
-            Tone::Info,
-        );
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
     }
-    if let Some(download_url) = manifest.download_url.as_deref() {
-        ui.status_line(
-            &tf("download", language, &[("url", download_url)]),
-            "info",
-            Tone::Info,
-        );
+    #[test]
+    fn semver_channels_and_order() {
+        let mut best = None;
+        let stable = v("1.0.0");
+        select(&stable, &mut best, v("2.0.0-alpha.1"), false);
+        select(&stable, &mut best, v("2.0.0"), true);
+        assert!(best.is_none());
+        let preview = v("1.0.0-alpha.2");
+        select(&preview, &mut best, v("1.0.0-alpha.10"), true);
+        select(&preview, &mut best, v("1.0.0-alpha.3"), true);
+        assert_eq!(best, Some(v("1.0.0-alpha.10")));
+        select(&preview, &mut best, stable.clone(), false);
+        assert_eq!(best, Some(stable));
+        assert!(v("1.0.0+later").cmp_precedence(&v("1.0.0")).is_eq());
     }
-
-    if !check {
-        ui.status_line(
-            &crate::i18n::t("auto_update_not_configured", language),
-            "warning",
-            Tone::Warning,
-        );
-    }
-
-    Ok(())
 }

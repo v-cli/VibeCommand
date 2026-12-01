@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(author, version, about, long_about = None, before_help = " ")]
+#[command(author, version, propagate_version = true, about, long_about = None, before_help = " ")]
 pub struct Cli {
     /// Emit a Protocol v1 JSON result.
     #[arg(long, global = true)]
@@ -87,8 +87,9 @@ pub enum Commands {
     Setup,
     /// Initialize VibeCommand (alias for setup)
     Init,
-    /// Update VibeCommand
+    /// Check VibeCommand releases (read-only; installation is not yet enabled)
     Update {
+        /// Explicitly query available versions without installing anything
         #[arg(long)]
         check: bool,
     },
