@@ -61,7 +61,7 @@
   "update_available": "发现新版本：{version}",
   "update_notes": "更新说明：{notes}",
   "download": "下载地址：{url}",
-  "auto_update_not_configured": "当前构建尚未启用自动替换升级。",
+  "managed_update_hint": "此次仅查询版本。受管安装可用已验签的本地安装包升级，参见 vc update --help。",
   "not_set": "（未设置）",
   "onboarding_title": "欢迎使用 VibeCommand",
   "onboarding_intro": "先完成一次首次启动配置。",

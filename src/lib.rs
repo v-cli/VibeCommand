@@ -33,8 +33,8 @@ pub fn agent_entry() -> anyhow::Result<()> {
 async fn run_entry(cli: Cli) -> anyhow::Result<()> {
     // Update checks must work without project config, AI onboarding or shell setup,
     // including the failure path (which otherwise reloads config to format errors).
-    if let Some(Commands::Update { check }) = &cli.command {
-        if !commands::update::execute(*check, cli.json, cli.request_id.as_deref()).await? {
+    if let Some(Commands::Update(args)) = &cli.command {
+        if !commands::update::execute(args, cli.json, cli.request_id.as_deref()).await? {
             std::process::exit(1);
         }
         return Ok(());
@@ -144,7 +144,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Commands::Setup) | Some(Commands::Init) => {
             onboarding::run_onboarding(&mut cfg)?;
         }
-        Some(Commands::Update { .. }) => unreachable!("update handled before configuration"),
+        Some(Commands::Update(_)) => unreachable!("update handled before configuration"),
         None => {
             if cli.ask.is_empty() {
                 commands::agent::execute("", &cfg).await?;
