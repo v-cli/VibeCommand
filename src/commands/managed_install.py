@@ -12,6 +12,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+from http.client import HTTPException
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
 BINS = ('vc', 'vibecommand', 'va', 'vibeagent', 'vcli', 'vibecli', 'v-cli')
@@ -93,14 +97,86 @@ def trusted_gh():
     raise ValueError('trusted gh not found on absolute PATH')
 
 
-def checked_archive(src, tmp, v, sha, rehearsal, target):
+class AssetRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urlsplit(newurl)
+        need(urlsplit(req.full_url).hostname == 'github.com' and dest.scheme == 'https'
+             and dest.netloc in ('release-assets.githubusercontent.com', 'objects.githubusercontent.com'),
+             'unexpected release redirect')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def receive(url, limit, dest=None, exact=False):
+    # Only callers constructing fixed GitHub URLs use this transport. No PAT, cookies,
+    # GH_HOST, credential helpers, custom source URLs or redirects from the API.
+    req = Request(url, headers={'User-Agent': 'vibecommand-updater', 'Accept-Encoding': 'identity'})
+    deadline = time.monotonic() + 120
+    with build_opener(AssetRedirect()).open(req, timeout=10) as resp:
+        need(resp.status == 200, 'unexpected HTTP response')
+        length = resp.headers.get('Content-Length')
+        if length is not None:
+            need(0 <= int(length) <= limit and (not exact or int(length) == limit), 'wrong response size')
+        def blocks():
+            total = 0
+            while True:
+                need(time.monotonic() < deadline, 'release download timed out')
+                block = resp.read1(min(128 * 1024, limit - total + 1))
+                if not block:
+                    need(not exact or total == limit, 'incomplete release asset')
+                    break
+                total += len(block)
+                need(total <= limit, 'oversized release asset')
+                yield block
+        if dest is None:
+            return json.loads(b''.join(blocks()))
+        with dest.open('xb') as out:
+            for block in blocks():
+                out.write(block)
+
+
+def official_release(v, current, target):
+    need(precedence(v) > precedence(current), 'not a newer version')
+    api = f'https://api.github.com/repos/{REPO}'
+    tag = 'v' + v
+    encoded = quote(tag, safe='')
+    release = receive(f'{api}/releases/tags/{encoded}', 2 * 1024 * 1024)
+    need(release['tag_name'] == tag and release['draft'] is False and type(release['prerelease']) is bool,
+         'not a published official release')
+    need('-' in current.split('+')[0] or (not release['prerelease'] and '-' not in v.split('+')[0]),
+         'stable install refuses prerelease upgrade')
+    wanted = [f'vc-{v}.json', 'provenance.json', filename(v, target)]
+    for name in wanted:
+        matches = [a for a in release['assets'] if a['name'] == name]
+        need(len(matches) == 1 and matches[0]['state'] == 'uploaded', f'missing/ambiguous official asset: {name}')
+    # target_commitish may be a mutable branch name. Resolve the actual Git ref and
+    # peel annotated tags by object SHA. Do not follow URLs supplied by the release.
+    ref = receive(f'{api}/git/ref/tags/{encoded}', 65536)
+    need(ref['ref'] == 'refs/tags/' + tag, 'incorrect tag ref')
+    obj = ref['object']
+    for _ in range(8):
+        sha = obj['sha']
+        need(isinstance(sha, str) and re.fullmatch('[0-9a-f]{40}', sha), 'invalid Git object id')
+        if obj['type'] == 'commit':
+            return sha, f'https://github.com/{REPO}/releases/download/{encoded}/'
+        need(obj['type'] == 'tag', 'tag does not point to a commit')
+        tagged = receive(f'{api}/git/tags/{sha}', 65536)
+        need(tagged['sha'] == sha, 'wrong tag object')
+        obj = tagged['object']
+    raise ValueError('too many nested annotated tags')
+
+
+def checked_archive(src, tmp, v, sha, rehearsal, target, online_base=None):
     precedence(v)
     need(re.fullmatch('[0-9a-f]{40}', sha), 'expected independent full commit SHA')
     ref = 'refs/heads/main' if rehearsal else 'refs/tags/v' + v
     manifest = tmp / f'vc-{v}.json'
-    manifest.write_bytes(read_small(src / manifest.name))
     bundle = tmp / 'provenance.json'
-    bundle.write_bytes(read_small(src / bundle.name, 1024 * 1024))
+    for path, limit in ((manifest, 65536), (bundle, 1024 * 1024)):
+        if online_base:
+            need(not rehearsal, 'online install cannot use a rehearsal signature')
+            receive(online_base + quote(path.name, safe=''), limit, path)
+        else:
+            path.write_bytes(read_small(src / path.name, limit))
     subprocess.run([trusted_gh(), 'attestation', 'verify', str(manifest), '--bundle', str(bundle),
                     '--hostname', 'github.com', '--repo', REPO, '--cert-identity',
                     f'https://github.com/{REPO}/.github/workflows/release.yml@{ref}', '--source-ref', ref,
@@ -112,17 +188,21 @@ def checked_archive(src, tmp, v, sha, rehearsal, target):
          and m['ref'] == ref and set(m['assets']) == set(TARGETS), 'wrong signed manifest')
     entry = m['assets'][target]
     name = filename(v, target)
-    need(entry['file'] == name and entry['bins'] == bins(target) and 0 < entry['bytes'] <= LIMIT, 'wrong asset')
+    need(entry['file'] == name and entry['bins'] == bins(target) and type(entry['bytes']) is int
+         and 0 < entry['bytes'] <= LIMIT and re.fullmatch('[0-9a-f]{64}', entry['sha256']), 'wrong asset')
     # Snapshot the input: hash and extract the same private copy.
     archive = tmp / name
-    with plain(src / name).open('rb') as source, archive.open('xb') as out:
-        remaining = entry['bytes']
-        while remaining:
-            block = source.read(min(remaining, 1024 * 1024))
-            need(block, 'truncated archive')
-            out.write(block)
-            remaining -= len(block)
-        need(not source.read(1), 'oversized archive')
+    if online_base:
+        receive(online_base + quote(name, safe=''), entry['bytes'], archive, exact=True)
+    else:
+        with plain(src / name).open('rb') as source, archive.open('xb') as out:
+            remaining = entry['bytes']
+            while remaining:
+                block = source.read(min(remaining, 1024 * 1024))
+                need(block, 'truncated archive')
+                out.write(block)
+                remaining -= len(block)
+            need(not source.read(1), 'oversized archive')
     need(digest(archive) == entry['sha256'], 'archive digest mismatch')
     return archive
 
@@ -215,7 +295,15 @@ def apply(args):
             need(info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0, 'managed root must be private and owned by this user')
         receipt(root, target, args.rehearsal)  # No writes before checking ownership.
     with tempfile.TemporaryDirectory() as tmp:
-        archive = None if args.action == 'rollback' else checked_archive(args.bundle, Path(tmp), args.version, args.commit, args.rehearsal, target)
+        base = None
+        sha = args.commit
+        if args.action == 'online':
+            need(not args.rehearsal and args.running, 'online upgrade requires an active release installation')
+            current = active(root)[0]
+            need(args.running.parent == root / 'versions' / current and args.running.name in bins(target)[:2],
+                 'not the currently active managed VC executable')
+            sha, base = official_release(args.version, current, target)
+        archive = None if args.action == 'rollback' else checked_archive(args.bundle, Path(tmp), args.version, sha, args.rehearsal, target, base)
         if new:
             root.mkdir(mode=0o700)  # exclusive, no existing install takeover
             (root / 'update.lock').write_bytes(b'0')
@@ -264,19 +352,22 @@ def apply(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('install', 'upgrade', 'rollback'))
+    p.add_argument('action', choices=('install', 'upgrade', 'rollback', 'online'))
     p.add_argument('--root', required=True, type=Path)
     p.add_argument('--bundle', type=Path)
     p.add_argument('--version')
     p.add_argument('--commit')
     p.add_argument('--rehearsal', action='store_true')
     p.add_argument('--running', type=Path, help=argparse.SUPPRESS)
+    p.add_argument('--yes', action='store_true', help=argparse.SUPPRESS)
     args = p.parse_args()
-    if args.action != 'rollback' and not (args.version and args.commit and args.bundle):
+    if args.action == 'online' and (not args.yes or not args.version or not args.running or args.rehearsal or args.bundle or args.commit):
+        p.error('online requires --yes, version and running executable; custom bundles/commits and rehearsals are forbidden')
+    if args.action in ('install', 'upgrade') and not (args.version and args.commit and args.bundle):
         p.error('install/upgrade require --bundle, --version and --commit')
     try:
         apply(args)
-    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.SubprocessError) as err:
+    except (OSError, ValueError, KeyError, TypeError, HTTPException, zipfile.BadZipFile, subprocess.SubprocessError) as err:
         p.exit(1, f'VC {args.action} refused: {err}\n')
     print(f'VC {args.action} complete: {args.root}')
 

@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import package
 from package import vc
@@ -36,6 +38,22 @@ def exercise(src, ref, sha):
         if not rest:
             return
         new, = rest
+        # Replay only the metadata transport against real signed main artifacts. The
+        # production online verifier must reject main and never request the archive.
+        metadata = []
+        def replay(url, limit, dest, exact=False):
+            name = urlsplit(url).path.rsplit('/', 1)[-1]
+            metadata.append(name)
+            dest.write_bytes(vc.read_small(src / name, limit))
+        with tempfile.TemporaryDirectory() as verification, patch.object(vc, 'receive', replay):
+            try:
+                vc.checked_archive(None, Path(verification), new, sha, False, target,
+                                   f'https://github.com/{vc.REPO}/releases/download/v{new}/')
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise AssertionError('online verifier accepted rehearsal signature')
+        vc.need(metadata == [f'vc-{new}.json', 'provenance.json'], 'ZIP requested before verification')
         upgrade = [tool, 'update', '--from', src, '--commit', sha, '--to', new, '--yes', *pilot]
         rollback = [tool, 'update', '--rollback', '--yes', *pilot]
         run(rollback, ok=False)

@@ -10,6 +10,10 @@ use std::{
 
 // Exercise the installed CLI contract, with no public network and an unusable project config.
 fn check(reply: &str, expect_ok: bool) -> Value {
+    check_with(reply, expect_ok, &["--check"])
+}
+
+fn check_with(reply: &str, expect_ok: bool, options: &[&str]) -> Value {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/version", socket.local_addr().unwrap());
     let reply = reply.to_owned();
@@ -31,14 +35,9 @@ fn check(reply: &str, expect_ok: bool) -> Value {
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "invalid [toml").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vc"))
-        .args([
-            "update",
-            "--check",
-            "--json",
-            "--request-id",
-            "check-42",
-            "--non-interactive",
-        ])
+        .arg("update")
+        .args(options)
+        .args(["--json", "--request-id", "check-42", "--non-interactive"])
         .current_dir(&dir)
         .stdin(Stdio::null())
         .env("VC_UPDATE_MANIFEST_URL", url)
@@ -86,6 +85,20 @@ fn checks_are_read_only_and_semver_ordered() {
         assert_eq!(json["data"]["latest"], version);
         assert_eq!(json["data"]["status"], expected);
     }
+}
+
+#[test]
+fn custom_discovery_cannot_trigger_an_install() {
+    let response = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"99.0.0\"}";
+    assert_eq!(check_with(response, true, &[])["data"]["installed"], false);
+    assert_eq!(
+        check_with(response, true, &["--check", "--yes"])["data"]["installed"],
+        false
+    );
+    assert_eq!(
+        check_with(response, false, &["--yes"])["error"]["code"],
+        "untrusted_update_source"
+    );
 }
 
 #[test]

@@ -19,7 +19,7 @@ jobs:
       - shell: bash
         run: |
           rustup toolchain install 1.100.0 --profile minimal
-          python -B scripts/release/test_managed.py
+          python -B -m unittest discover -s scripts/release -p 'test_*.py'
           cargo +1.100.0 test --release --locked
           cargo +1.100.0 build --locked --release --bins
           git diff --exit-code -- Cargo.lock

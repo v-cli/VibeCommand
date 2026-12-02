@@ -4,7 +4,12 @@ use reqwest::{redirect::Policy, Client, Url};
 use semver::Version;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use std::{env, time::Duration};
+use std::{
+    env,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
 use crate::i18n::{t, tf};
 
@@ -101,8 +106,7 @@ async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>
     bail!("release listing exceeds scan limit; cannot determine latest version")
 }
 
-fn managed(args: &crate::cli::UpdateArgs) -> Result<()> {
-    ensure!(args.yes, "managed changes require --yes");
+fn managed_location() -> Result<(PathBuf, PathBuf)> {
     let exe = env::current_exe()?;
     let generation = exe.parent().context("unknown install location")?;
     let versions = generation.parent().context("unknown install location")?;
@@ -112,6 +116,19 @@ fn managed(args: &crate::cli::UpdateArgs) -> Result<()> {
         "not a managed VC installation; use your original installer (no files changed)"
     );
     let root = versions.parent().context("missing install root")?;
+    ensure!(
+        root.join("receipt.json").is_file(),
+        "no managed install receipt; use the original installer"
+    );
+    Ok((root.to_owned(), exe))
+}
+
+fn managed(args: &crate::cli::UpdateArgs, online: Option<&Version>) -> Result<()> {
+    ensure!(
+        online.is_some() || args.yes,
+        "local managed changes require --yes"
+    );
+    let (root, exe) = managed_location()?;
     let cwd = env::current_dir()?.canonicalize()?;
     let python_name = if cfg!(windows) {
         "python.exe"
@@ -128,9 +145,18 @@ fn managed(args: &crate::cli::UpdateArgs) -> Result<()> {
         "-I",
         "-c",
         include_str!("managed_install.py"),
-        if args.rollback { "rollback" } else { "upgrade" },
+        if online.is_some() {
+            "online"
+        } else if args.rollback {
+            "rollback"
+        } else {
+            "upgrade"
+        },
     ]);
     cmd.arg("--root").arg(root).arg("--running").arg(&exe);
+    if let Some(v) = online {
+        cmd.arg("--version").arg(v.to_string()).arg("--yes");
+    }
     if args.rehearsal {
         cmd.arg("--rehearsal");
     }
@@ -151,13 +177,50 @@ fn managed(args: &crate::cli::UpdateArgs) -> Result<()> {
     Ok(())
 }
 
+fn refused(code: &str, message: &str, machine: bool, request_id: Option<&str>) -> Result<bool> {
+    if machine {
+        crate::print_envelope(
+            request_id,
+            Value::Null,
+            json!({"code":code, "message":message, "retryable":false, "details":{}}),
+        )?;
+    } else {
+        eprintln!("vc update: {message}");
+    }
+    Ok(false)
+}
+
+fn confirm(version: &Version) -> Result<bool> {
+    eprint!(
+        "{} ",
+        tf(
+            "confirm_online_update",
+            &vibe_core::i18n::I18n::detect_locale(),
+            &[
+                ("current", CURRENT),
+                ("version", &version.to_string()),
+                ("os", env::consts::OS),
+                ("arch", env::consts::ARCH)
+            ]
+        )
+    );
+    io::stderr().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 pub async fn execute(
     args: &crate::cli::UpdateArgs,
     machine: bool,
+    non_interactive: bool,
     request_id: Option<&str>,
 ) -> Result<bool> {
     if args.from.is_some() || args.rollback {
-        let result = managed(args);
+        let result = managed(args, None);
         if machine {
             match &result {
                 Ok(()) => crate::print_envelope(
@@ -177,6 +240,14 @@ pub async fn execute(
             println!("VC managed installation switched. Run vc --version to inspect it.");
         }
         return Ok(result.is_ok());
+    }
+    if args.rehearsal {
+        return refused(
+            "invalid_update_mode",
+            "--rehearsal is only for --from or --rollback",
+            machine,
+            request_id,
+        );
     }
     let current = Version::parse(CURRENT)?;
     let result = async {
@@ -209,13 +280,52 @@ pub async fn execute(
         .as_ref()
         .is_some_and(|v| v.cmp_precedence(&current).is_gt());
     let latest = best.as_ref().map(ToString::to_string);
+    let mut installed = false;
+    let mut declined = false;
+    if !args.check && source == "custom" && args.yes {
+        return refused("untrusted_update_source", "custom sources are discovery-only; unset VC_UPDATE_MANIFEST_URL to install from GitHub Releases", machine, request_id);
+    }
+    if !args.check && available && source == "github" {
+        if let Err(err) = managed_location() {
+            return refused("unmanaged_install", &err.to_string(), machine, request_id);
+        }
+        if !args.yes
+            && (machine
+                || non_interactive
+                || env::var_os("CI").is_some()
+                || !io::stdin().is_terminal()
+                || !io::stdout().is_terminal()
+                || !io::stderr().is_terminal())
+        {
+            return refused(
+                "confirmation_required",
+                "a newer version is available; use --yes to install or --check for discovery only",
+                machine,
+                request_id,
+            );
+        }
+        let v = best.as_ref().expect("available implies a candidate");
+        if args.yes || confirm(v)? {
+            if let Err(err) = managed(args, Some(v)) {
+                return refused(
+                    "managed_update_failed",
+                    &err.to_string(),
+                    machine,
+                    request_id,
+                );
+            }
+            installed = true;
+        } else {
+            declined = true;
+        }
+    }
     if machine {
         crate::print_envelope(
             request_id,
             json!({"current":CURRENT, "latest":latest, "source":source,
             "channel":if current.pre.is_empty() {"stable"} else {"preview"},
-            "status":if available {"updateAvailable"} else if best.is_none() {"noEligibleRelease"} else {"upToDate"},
-            "installed":false}),
+            "status":if installed {"upgraded"} else if available {"updateAvailable"} else if best.is_none() {"noEligibleRelease"} else {"upToDate"},
+            "installed":installed}),
             Value::Null,
         )?;
     } else {
@@ -231,7 +341,18 @@ pub async fn execute(
         if source == "custom" {
             println!("{}", t("custom_update_info_only", &lang));
         }
-        if let Some(ver) = latest.filter(|_| available) {
+        if installed {
+            println!(
+                "{}",
+                tf(
+                    "online_update_complete",
+                    &lang,
+                    &[("version", latest.as_deref().unwrap())]
+                )
+            );
+        } else if declined {
+            println!("{}", t("online_update_declined", &lang));
+        } else if let Some(ver) = latest.filter(|_| available) {
             println!("{}", tf("update_available", &lang, &[("version", &ver)]));
         } else {
             println!(
@@ -245,9 +366,6 @@ pub async fn execute(
                     &lang
                 )
             );
-        }
-        if !args.check {
-            println!("{}", t("managed_update_hint", &lang));
         }
     }
     Ok(true)
