@@ -23,3 +23,5 @@ jobs:
           cargo +1.100.0 test --release --locked
           cargo +1.100.0 build --locked --release --bins
           git diff --exit-code -- Cargo.lock
+      - if: runner.os == 'Linux'
+        run: python3 -B scripts/release/notice_pty.py target/release

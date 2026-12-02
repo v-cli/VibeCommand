@@ -82,6 +82,14 @@ class OnlineTests(unittest.TestCase):
         vc.apply(self.args)
         self.assertEqual(vc.active(self.args.root), ['1.0.0'])
 
+    def test_notice_verification_only_requests_signed_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vc.checked_manifest(None, Path(tmp), self.v, self.sha, False, self.target, self.prefix, verify_timeout=10)
+            self.assertEqual(self.calls, [self.prefix+self.manifest, self.prefix+'provenance.json'])
+            self.assertEqual(self.verifier.call_args.kwargs['timeout'], 10)
+            self.assertIn('refs/tags/v1.0.1', self.verifier.call_args.args[0])
+            self.assertEqual(vc.active(self.args.root), ['1.0.0'])
+
     def test_invalid_signature_never_fetches_archive(self):
         self.verifier.side_effect = subprocess.CalledProcessError(1, ['gh'])
         with self.assertRaises(subprocess.CalledProcessError):

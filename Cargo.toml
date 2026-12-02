@@ -58,6 +58,7 @@ anyhow = "1"
 thiserror = "1"
 async-trait = "0.1"
 semver = "1"
+tempfile = "3"
 
 # Standalone checkout bridge until this exact core version is available on crates.io.
 [patch.crates-io]
