@@ -70,7 +70,6 @@ fn custom_url(raw: &str) -> Result<Url> {
 }
 
 async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>, &'static str)> {
-    let mut best = None;
     if let Some(raw) = env::var_os("VC_UPDATE_MANIFEST_URL").filter(|v| !v.is_empty()) {
         let url = custom_url(
             raw.to_str()
@@ -80,9 +79,15 @@ async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>
         let manifest: LegacyManifest = fetch(client, url).await?;
         let ver = Version::parse(manifest.version.trim())
             .map_err(|_| anyhow::anyhow!("manifest version must be SemVer"))?;
+        let mut best = None;
         select(current, &mut best, ver, false);
         return Ok((best, "custom"));
     }
+    Ok((official_latest(client, current).await?, "github"))
+}
+
+pub(crate) async fn official_latest(client: &Client, current: &Version) -> Result<Option<Version>> {
+    let mut best = None;
     for page in 1..=10 {
         let url = Url::parse_with_params(
             RELEASES,
@@ -100,13 +105,13 @@ async fn discover(client: &Client, current: &Version) -> Result<(Option<Version>
             }
         }
         if last {
-            return Ok((best, "github"));
+            return Ok(best);
         }
     }
     bail!("release listing exceeds scan limit; cannot determine latest version")
 }
 
-fn managed_location() -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn managed_location() -> Result<(PathBuf, PathBuf)> {
     let exe = env::current_exe()?;
     let generation = exe.parent().context("unknown install location")?;
     let versions = generation.parent().context("unknown install location")?;
@@ -123,24 +128,27 @@ fn managed_location() -> Result<(PathBuf, PathBuf)> {
     Ok((root.to_owned(), exe))
 }
 
-fn managed(args: &crate::cli::UpdateArgs, online: Option<&Version>) -> Result<()> {
-    ensure!(
-        online.is_some() || args.yes,
-        "local managed changes require --yes"
-    );
-    let (root, exe) = managed_location()?;
+pub(crate) fn trusted_python() -> Result<PathBuf> {
     let cwd = env::current_dir()?.canonicalize()?;
     let python_name = if cfg!(windows) {
         "python.exe"
     } else {
         "python3"
     };
-    let python = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && p.canonicalize().is_ok_and(|v| v != cwd))
         .map(|p| p.join(python_name))
         .find(|p| p.is_file())
-        .context("trusted Python 3.9+ required on PATH")?;
-    let mut cmd = std::process::Command::new(python);
+        .context("trusted Python 3.9+ required on PATH")
+}
+
+fn managed(args: &crate::cli::UpdateArgs, online: Option<&Version>) -> Result<()> {
+    ensure!(
+        online.is_some() || args.yes,
+        "local managed changes require --yes"
+    );
+    let (root, exe) = managed_location()?;
+    let mut cmd = std::process::Command::new(trusted_python()?);
     cmd.args([
         "-I",
         "-c",
@@ -219,6 +227,23 @@ pub async fn execute(
     non_interactive: bool,
     request_id: Option<&str>,
 ) -> Result<bool> {
+    if let Some(mode) = &args.reminders {
+        let enabled = mode == "on";
+        if let Err(e) = crate::notice::set_enabled(enabled) {
+            return refused(
+                "reminder_setting_failed",
+                &e.to_string(),
+                machine,
+                request_id,
+            );
+        }
+        if machine {
+            crate::print_envelope(request_id, json!({"remindersEnabled":enabled}), Value::Null)?;
+        } else {
+            println!("VC startup reminders: {mode}");
+        }
+        return Ok(true);
+    }
     if args.from.is_some() || args.rollback {
         let result = managed(args, None);
         if machine {

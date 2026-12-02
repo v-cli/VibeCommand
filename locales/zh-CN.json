@@ -63,6 +63,8 @@
   "download": "下载地址：{url}",
   "confirm_online_update": "从 GitHub Releases 为 {os} {arch} 安装 v-cli/VibeCommand {current} → {version}？[y/N]",
   "online_update_complete": "VC 受管安装已升级至 {version}。",
+  "notice_managed": "VC {latest} 可用（当前 {current}）；运行 vc update 升级。",
+  "notice_other": "VC {latest} 可用（当前 {current}）；请通过原安装渠道升级。",
   "online_update_declined": "已取消升级，未修改文件。",
   "not_set": "（未设置）",
   "onboarding_title": "欢迎使用 VibeCommand",

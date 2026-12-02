@@ -63,6 +63,8 @@
   "download": "Download: {url}",
   "confirm_online_update": "Install v-cli/VibeCommand {current} → {version} from GitHub Releases for {os} {arch}? [y/N]",
   "online_update_complete": "VC managed installation upgraded to {version}.",
+  "notice_managed": "VC {latest} is available (current {current}); run vc update.",
+  "notice_other": "VC {latest} is available (current {current}); update using your original installer.",
   "online_update_declined": "Upgrade cancelled; no files changed.",
   "not_set": "(not set)",
   "onboarding_title": "Welcome to VibeCommand",

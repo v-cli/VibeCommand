@@ -93,6 +93,9 @@ pub enum Commands {
 
 #[derive(clap::Args)]
 pub struct UpdateArgs {
+    /// Enable or disable VC's implicit checks for this user (no network access)
+    #[arg(long, value_parser = ["on", "off"], conflicts_with_all = ["check", "from", "to", "commit", "rollback", "rehearsal", "yes"])]
+    pub reminders: Option<String>,
     /// Only query available versions; never download or install release assets
     #[arg(long, conflicts_with_all = ["from", "rollback"])]
     pub check: bool,

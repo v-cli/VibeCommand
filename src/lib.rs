@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod i18n;
+mod notice;
 pub mod onboarding;
 pub mod safety;
 pub mod ui;
@@ -18,10 +19,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn main_entry() -> anyhow::Result<()> {
+    if notice::worker_entry() {
+        return Ok(());
+    }
     run_entry(Cli::parse())
 }
 
 pub fn agent_entry() -> anyhow::Result<()> {
+    if notice::worker_entry() {
+        return Ok(());
+    }
     let vc = format!("vc{}", std::env::consts::EXE_SUFFIX);
     let args = [vc.into(), "agent".into()]
         .into_iter()
@@ -67,6 +74,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     if matches!(cli.command, Some(Commands::Capabilities)) {
         return print_capabilities(cli.request_id.as_deref());
+    }
+
+    if !cli.json && !cli.non_interactive && cli.request_id.is_none() {
+        notice::startup();
     }
 
     if cli.command.is_none() && cli.ask.is_empty() {

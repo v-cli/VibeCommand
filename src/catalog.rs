@@ -45,6 +45,9 @@ fn directory(tools: &[&Tool]) -> String {
 }
 
 pub fn main_entry() -> ExitCode {
+    if crate::notice::worker_entry() {
+        return ExitCode::SUCCESS;
+    }
     let overview = directory(&TOOLS.iter().collect::<Vec<_>>());
     let mut cli = Command::new("vcli")
         .version(env!("CARGO_PKG_VERSION"))
@@ -66,6 +69,7 @@ pub fn main_entry() -> ExitCode {
         .join(" ")
         .trim()
         .to_ascii_lowercase();
+    crate::notice::startup();
     if query.is_empty() {
         if let Err(error) = cli.print_help() {
             eprintln!("Cannot print the directory: {error}");

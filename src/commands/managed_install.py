@@ -106,12 +106,24 @@ class AssetRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# Set only in the short-lived, metadata-only notice subprocess.
+NOTICE_DEADLINE = None
+
+
+def remaining(seconds):
+    if NOTICE_DEADLINE is None:
+        return seconds
+    left = NOTICE_DEADLINE - time.monotonic()
+    need(left > 0, 'notice verification timed out')
+    return min(left, seconds)
+
+
 def receive(url, limit, dest=None, exact=False):
     # Only callers constructing fixed GitHub URLs use this transport. No PAT, cookies,
     # GH_HOST, credential helpers, custom source URLs or redirects from the API.
     req = Request(url, headers={'User-Agent': 'vibecommand-updater', 'Accept-Encoding': 'identity'})
-    deadline = time.monotonic() + 120
-    with build_opener(AssetRedirect()).open(req, timeout=10) as resp:
+    deadline = time.monotonic() + remaining(120)
+    with build_opener(AssetRedirect()).open(req, timeout=remaining(10)) as resp:
         need(resp.status == 200, 'unexpected HTTP response')
         length = resp.headers.get('Content-Length')
         if length is not None:
@@ -165,7 +177,7 @@ def official_release(v, current, target):
     raise ValueError('too many nested annotated tags')
 
 
-def checked_archive(src, tmp, v, sha, rehearsal, target, online_base=None):
+def checked_manifest(src, tmp, v, sha, rehearsal, target, online_base=None, verify_timeout=90):
     precedence(v)
     need(re.fullmatch('[0-9a-f]{40}', sha), 'expected independent full commit SHA')
     ref = 'refs/heads/main' if rehearsal else 'refs/tags/v' + v
@@ -182,7 +194,7 @@ def checked_archive(src, tmp, v, sha, rehearsal, target, online_base=None):
                     f'https://github.com/{REPO}/.github/workflows/release.yml@{ref}', '--source-ref', ref,
                     '--source-digest', sha, '--deny-self-hosted-runners', '--cert-oidc-issuer',
                     'https://token.actions.githubusercontent.com', '--predicate-type', 'https://slsa.dev/provenance/v1'],
-                   cwd=tmp, check=True, timeout=90)
+                   cwd=tmp, check=True, timeout=remaining(verify_timeout))
     m = json.loads(manifest.read_bytes())
     need(m['schema'] == 1 and m['product'] == 'vibecommand' and m['commit'] == sha and m['version'] == v
          and m['ref'] == ref and set(m['assets']) == set(TARGETS), 'wrong signed manifest')
@@ -190,6 +202,12 @@ def checked_archive(src, tmp, v, sha, rehearsal, target, online_base=None):
     name = filename(v, target)
     need(entry['file'] == name and entry['bins'] == bins(target) and type(entry['bytes']) is int
          and 0 < entry['bytes'] <= LIMIT and re.fullmatch('[0-9a-f]{64}', entry['sha256']), 'wrong asset')
+    return entry
+
+
+def checked_archive(src, tmp, v, sha, rehearsal, target, online_base=None):
+    entry = checked_manifest(src, tmp, v, sha, rehearsal, target, online_base)
+    name = entry['file']
     # Snapshot the input: hash and extract the same private copy.
     archive = tmp / name
     if online_base:
@@ -351,9 +369,11 @@ def apply(args):
 
 
 def main():
+    global NOTICE_DEADLINE
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('install', 'upgrade', 'rollback', 'online'))
+    p.add_argument('action', choices=('install', 'upgrade', 'rollback', 'online', 'verify-notice'))
     p.add_argument('--root', required=True, type=Path)
+    p.add_argument('--current', help=argparse.SUPPRESS)
     p.add_argument('--bundle', type=Path)
     p.add_argument('--version')
     p.add_argument('--commit')
@@ -366,6 +386,13 @@ def main():
     if args.action in ('install', 'upgrade') and not (args.version and args.commit and args.bundle):
         p.error('install/upgrade require --bundle, --version and --commit')
     try:
+        if args.action == 'verify-notice':
+            # The caller supplies a private disposable metadata directory, never an install root.
+            NOTICE_DEADLINE = time.monotonic() + 20
+            target = host()
+            sha, base = official_release(args.version, args.current, target)
+            checked_manifest(None, args.root, args.version, sha, False, target, base, verify_timeout=10)
+            return
         apply(args)
     except (OSError, ValueError, KeyError, TypeError, HTTPException, zipfile.BadZipFile, subprocess.SubprocessError) as err:
         p.exit(1, f'VC {args.action} refused: {err}\n')
