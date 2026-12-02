@@ -4,8 +4,8 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 // Exercise the installed CLI contract, with no public network and an unusable project config.
@@ -23,14 +23,18 @@ fn check_with(reply: &str, expect_ok: bool, options: &[&str]) -> Value {
         let _ = stream.read(&mut request).unwrap();
         stream.write_all(reply.as_bytes()).unwrap();
     });
-    let dir = std::env::temp_dir().join(format!(
-        "vc-update-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Wall-clock ticks can coincide for parallel child processes on Windows.
+    // Reserve each fixture exclusively, including across PID reuse after an interrupted run.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("vc-update-{}-{id}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("could not reserve update fixture: {e}"),
+        }
+    };
     let config = dir.join(".v-cli/vc");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "invalid [toml").unwrap();
