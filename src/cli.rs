@@ -87,13 +87,13 @@ pub enum Commands {
     Setup,
     /// Initialize VibeCommand (alias for setup)
     Init,
-    /// Discover releases, or switch a managed installation using a signed bundle
+    /// Check official releases and upgrade a managed installation after confirmation
     Update(UpdateArgs),
 }
 
 #[derive(clap::Args)]
 pub struct UpdateArgs {
-    /// Query available versions without installing anything (also the default)
+    /// Only query available versions; never download or install release assets
     #[arg(long, conflicts_with_all = ["from", "rollback"])]
     pub check: bool,
     /// Local directory containing the archive, signed manifest and provenance bundle

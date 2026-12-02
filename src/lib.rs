@@ -34,7 +34,14 @@ async fn run_entry(cli: Cli) -> anyhow::Result<()> {
     // Update checks must work without project config, AI onboarding or shell setup,
     // including the failure path (which otherwise reloads config to format errors).
     if let Some(Commands::Update(args)) = &cli.command {
-        if !commands::update::execute(args, cli.json, cli.request_id.as_deref()).await? {
+        if !commands::update::execute(
+            args,
+            cli.json,
+            cli.non_interactive,
+            cli.request_id.as_deref(),
+        )
+        .await?
+        {
             std::process::exit(1);
         }
         return Ok(());
