@@ -1,6 +1,6 @@
 [package]
 name = "vibecommand"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 edition = "2021"
 authors = ["v-cli"]
 description = "VibeCommand (vc) - AI as a bridge to CLI"
