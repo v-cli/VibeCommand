@@ -25,6 +25,10 @@ jobs:
           RUSTUP_TOOLCHAIN: '1.100.0'
         run: |
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF != refs/heads/main ]]; then exit 1; fi
+          if [[ $GITHUB_EVENT_NAME == push && ${GITHUB_REF_PROTECTED:-false} != true ]]; then
+            echo 'Official releases require a protected version tag' >&2
+            exit 1
+          fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo test --locked --release
           python scripts/release/package.py build "$TARGET"
