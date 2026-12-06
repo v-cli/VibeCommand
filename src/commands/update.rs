@@ -2,7 +2,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{redirect::Policy, Client, Url};
 use semver::Version;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -28,6 +28,16 @@ struct Release {
 #[derive(Deserialize)]
 struct LegacyManifest {
     version: String,
+}
+
+#[derive(Serialize)]
+struct UpdateReport<'a> {
+    current: &'static str,
+    latest: Option<&'a str>,
+    channel: &'static str,
+    source: &'static str,
+    status: &'static str,
+    installed: bool,
 }
 
 fn select(current: &Version, best: &mut Option<Version>, candidate: Version, preview: bool) {
@@ -344,15 +354,32 @@ pub async fn execute(
             declined = true;
         }
     }
-    if machine {
-        crate::print_envelope(
-            request_id,
-            json!({"current":CURRENT, "latest":latest, "source":source,
-            "channel":if current.pre.is_empty() {"stable"} else {"preview"},
-            "status":if installed {"upgraded"} else if available {"updateAvailable"} else if best.is_none() {"noEligibleRelease"} else {"upToDate"},
-            "installed":installed}),
-            Value::Null,
-        )?;
+    if machine || args.check {
+        let report = UpdateReport {
+            current: CURRENT,
+            latest: latest.as_deref(),
+            channel: if current.pre.is_empty() {
+                "stable"
+            } else {
+                "preview"
+            },
+            source,
+            status: if installed {
+                "upgraded"
+            } else if available {
+                "updateAvailable"
+            } else if best.is_none() {
+                "noEligibleRelease"
+            } else {
+                "upToDate"
+            },
+            installed,
+        };
+        if machine {
+            crate::print_envelope(request_id, serde_json::to_value(report)?, Value::Null)?;
+        } else {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
     } else {
         let lang = vibe_core::i18n::I18n::detect_locale();
         println!(

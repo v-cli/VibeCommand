@@ -14,6 +14,17 @@ fn check(reply: &str, expect_ok: bool) -> Value {
 }
 
 fn check_with(reply: &str, expect_ok: bool, options: &[&str]) -> Value {
+    let output = run_check(reply, options, true);
+    assert_eq!(output.status.success(), expect_ok, "{:?}", output);
+    assert!(output.stderr.is_empty(), "{:?}", output);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], expect_ok);
+    assert_eq!(json["requestId"], "check-42");
+    assert_eq!(json["tool"], "vc");
+    json
+}
+
+fn run_check(reply: &str, options: &[&str], machine: bool) -> std::process::Output {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/version", socket.local_addr().unwrap());
     let reply = reply.to_owned();
@@ -38,10 +49,12 @@ fn check_with(reply: &str, expect_ok: bool, options: &[&str]) -> Value {
     let config = dir.join(".v-cli/vc");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "invalid [toml").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vc"))
-        .arg("update")
-        .args(options)
-        .args(["--json", "--request-id", "check-42", "--non-interactive"])
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vc"));
+    command.arg("update").args(options).arg("--non-interactive");
+    if machine {
+        command.args(["--json", "--request-id", "check-42"]);
+    }
+    let output = command
         .current_dir(&dir)
         .stdin(Stdio::null())
         .env("VC_UPDATE_MANIFEST_URL", url)
@@ -58,13 +71,36 @@ fn check_with(reply: &str, expect_ok: bool, options: &[&str]) -> Value {
     );
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(output.status.success(), expect_ok, "{:?}", output);
-    assert!(output.stderr.is_empty(), "{:?}", output);
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["ok"], expect_ok);
-    assert_eq!(json["requestId"], "check-42");
-    assert_eq!(json["tool"], "vc");
-    json
+    output
+}
+
+#[test]
+fn default_check_prints_only_the_pretty_report() {
+    let response = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"99.0.0\"}";
+    let output = run_check(response, &["--check", "--yes"], false);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let version = env!("CARGO_PKG_VERSION");
+    let channel = if semver::Version::parse(version).unwrap().pre.is_empty() {
+        "stable"
+    } else {
+        "preview"
+    };
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n"),
+        format!(
+            "{{\n  \"current\": \"{version}\",\n  \"latest\": \"99.0.0\",\n  \"channel\": \"{channel}\",\n  \"source\": \"custom\",\n  \"status\": \"updateAvailable\",\n  \"installed\": false\n}}\n"
+        )
+    );
+
+    let error = run_check(
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        &["--check"],
+        false,
+    );
+    assert!(!error.status.success());
+    assert!(error.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("HTTP 403"));
 }
 
 #[test]
